@@ -24,8 +24,13 @@ func TestMain(m *testing.M) {
 
 func toolCall(t *testing.T, data, dir, tool string, args map[string]any) toolResult {
 	t.Helper()
-	req := map[string]any{"protocol": "picode-tools/1", "requestId": "r1", "capability": "flow", "tool": tool, "arguments": args,
-		"context": map[string]any{"agent": "a1", "workspace": "w1", "workDir": dir, "dataDir": data}}
+	return toolCallAs(t, data, dir, "a1", tool, args)
+}
+
+func toolCallAs(t *testing.T, data, dir, agent, tool string, args map[string]any) toolResult {
+	t.Helper()
+	req := map[string]any{"protocol": "picode-tools/1", "requestId": randHex(16), "capability": "flow", "tool": tool, "arguments": args,
+		"context": map[string]any{"agent": agent, "workspace": "w1", "workDir": dir, "dataDir": data}}
 	in, _ := json.Marshal(req)
 	old, _ := os.Getwd()
 	defer os.Chdir(old)

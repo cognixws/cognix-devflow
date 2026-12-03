@@ -46,6 +46,10 @@ func prepareLand(req *startReq) error {
 		if err != nil {
 			return err
 		}
+	} else if req.RequestID != "" {
+		if err := verifySelfLandOwner(req.Workspace, branch, req.Agent, req.repository); err != nil {
+			return err
+		}
 	}
 	target, err := workspaceLandTarget(req.Workspace)
 	if err != nil {
@@ -70,6 +74,20 @@ func prepareLand(req *startReq) error {
 	req.Args = []string{"--expect-branch=" + branch, "--target=" + session.c.Main}
 	if named {
 		req.Args = append(req.Args, "--delegated")
+	}
+	return nil
+}
+
+func verifySelfLandOwner(workspace, branch, agent, repository string) error {
+	if err := landWorkspaceRepository(workspace, repository); err != nil {
+		return err
+	}
+	owner, err := namedLandOwner(workspace, branch, "", true)
+	if err != nil {
+		return err
+	}
+	if owner != agent {
+		return fmt.Errorf("only the agent that owns branch %q can land it from its checkout", branch)
 	}
 	return nil
 }

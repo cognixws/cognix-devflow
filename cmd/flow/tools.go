@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -89,7 +90,7 @@ func cmdToolsExec(stdin io.Reader, stdout io.Writer) error {
 		if _, present := a["branch"]; present && branch == "" {
 			return writeTool(stdout, toolError("Name a non-empty branch or omit branch to land your own checkout."))
 		}
-		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: "land", WorkDir: dir, Workspace: req.Context.Workspace, Branch: branch}))
+		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: "land", WorkDir: dir, Workspace: req.Context.Workspace, Agent: req.Context.Agent, Branch: branch, RequestID: req.RequestID}))
 	case "wait":
 		return writeTool(stdout, waitRun(req.Context.DataDir, str("run")))
 	case "debt":
@@ -170,7 +171,7 @@ var localProcess = &http.Client{Transport: &http.Transport{
 	IdleConnTimeout:     30 * time.Second,
 }}
 
-func call(info serveInfo, method, path string, body any) (*Run, error) {
+func call(info serveInfo, method, path string, body any, signature string) (*Run, error) {
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -181,6 +182,9 @@ func call(info serveInfo, method, path string, body any) (*Run, error) {
 	req, _ := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(info.Port)+path, rd)
 	req.Header.Set("X-Flow-Token", info.Token)
 	req.Header.Set("Content-Type", "application/json")
+	if signature != "" {
+		req.Header.Set(landSignatureHeader, signature)
+	}
 	resp, err := localProcess.Do(req)
 	if err != nil {
 		return nil, err
@@ -203,14 +207,26 @@ func submitRun(dataDir string, request startReq) toolResult {
 	if err != nil {
 		return processDown(request.Kind)
 	}
-	run, err := call(info, "POST", "/runs", request)
+	var signature string
+	if request.Kind == "land" && request.Agent != "" {
+		if request.RequestID == "" {
+			return toolError("The land tool call needs a request ID.")
+		}
+		request.ExpiresAt = time.Now().Add(landRequestTTL).UnixMilli()
+		key, err := os.ReadFile(filepath.Join(dataDir, landKeyFile))
+		if err != nil || len(key) != 32 {
+			return toolError("Could not authenticate the land caller with the Dev flow background process.")
+		}
+		signature = hex.EncodeToString(landSignature(key, request))
+	}
+	run, err := call(info, "POST", "/runs", request, signature)
 	if err != nil {
 		return toolError(err.Error())
 	}
 	if run.Position > 1 {
 		return runResult(run)
 	}
-	run, err = call(info, "GET", "/runs/"+run.ID+"?wait="+strconv.Itoa(toolWait), nil)
+	run, err = call(info, "GET", "/runs/"+run.ID+"?wait="+strconv.Itoa(toolWait), nil, "")
 	if err != nil {
 		return toolError(err.Error())
 	}
@@ -225,7 +241,7 @@ func waitRun(dataDir, id string) toolResult {
 	if err != nil {
 		return processDown("that run")
 	}
-	run, err := call(info, "GET", "/runs/"+id+"?wait="+strconv.Itoa(toolWait), nil)
+	run, err := call(info, "GET", "/runs/"+id+"?wait="+strconv.Itoa(toolWait), nil, "")
 	if err != nil {
 		return toolError(err.Error())
 	}
