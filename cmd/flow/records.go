@@ -114,6 +114,10 @@ var shellBranch = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 
 // cmdLand runs the project's land command or hands a self land to Merge.
 func cmdLand(args []string, w io.Writer) error {
+	return cmdLandIn(".", os.Getenv("FLOW_WORKSPACE"), os.Getenv("FLOW_AGENT"), os.Getenv("FLOW_RUN"), args, w)
+}
+
+func cmdLandIn(dir, workspace, agent, runID string, args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("land", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "machine output")
 	delegated := fs.Bool("delegated", false, "run a named branch's land command in its worktree")
@@ -122,7 +126,7 @@ func cmdLand(args []string, w io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	s, err := openSessionIn(".", false, *target)
+	s, err := openSessionIn(dir, false, *target)
 	if err != nil {
 		return err
 	}
@@ -138,7 +142,7 @@ func cmdLand(args []string, w io.Writer) error {
 	if out.Next != "" {
 		return emitLand(w, *asJSON, out, 1)
 	}
-	tc, source, err := targetContract(s, *delegated, os.Getenv("FLOW_WORKSPACE"))
+	tc, source, err := targetContract(s, *delegated, workspace)
 	if err != nil {
 		out.Next = err.Error()
 		return emitLand(w, *asJSON, out, 1)
@@ -157,7 +161,7 @@ func cmdLand(args []string, w io.Writer) error {
 		return emitLand(w, *asJSON, out, 1)
 	}
 	if command == "" {
-		return landThroughMerge(w, *asJSON, out)
+		return landThroughMerge(w, *asJSON, out, agent)
 	}
 	if !shellBranch.MatchString(s.branch) || strings.HasPrefix(s.branch, "-") {
 		out.Next = fmt.Sprintf("branch %q contains characters unsupported by landCommand", s.branch)
@@ -175,7 +179,7 @@ func cmdLand(args []string, w io.Writer) error {
 		}
 	}
 	out.Command = strings.ReplaceAll(command, "{branch}", s.branch)
-	out.Log, _ = filepath.Abs(filepath.Join(s.dataDir(), "logs", s.slug(), "land-"+or(os.Getenv("FLOW_RUN"), randHex(6))+".log"))
+	out.Log, _ = filepath.Abs(filepath.Join(s.dataDir(), "logs", s.slug(), "land-"+or(runID, randHex(6))+".log"))
 	cmd := exec.Command("/bin/sh", "-c", out.Command)
 	cmd.Dir = root
 	cmd.Env = childenv.Project()
@@ -286,8 +290,8 @@ func emit(w io.Writer, asJSON bool, v any, text string) error {
 // landThroughMerge asks COGNIX[WS]'s Merge for the agent's change (Who
 // merges, ADR-0401 F4c) and waits for the outcome. Outside COGNIX[WS], or
 // where the person merges, it says so.
-func landThroughMerge(w io.Writer, asJSON bool, out landOut) error {
-	host, agent := hostapi.FromEnv(), os.Getenv("FLOW_AGENT")
+func landThroughMerge(w io.Writer, asJSON bool, out landOut, agent string) error {
+	host := hostapi.FromEnv()
 	if host == nil || agent == "" {
 		out.Next = "this project lands through Merge in COGNIX[WS]: the change is ready when close passes; ask the person to merge it from the Merge tab"
 		return emitLand(w, asJSON, out, 1)
@@ -343,7 +347,8 @@ func landThroughMerge(w io.Writer, asJSON bool, out landOut) error {
 // targetContract is the contract as it stands on the target branch. Inside
 // COGNIX[WS] it is read through the Host API, which hands the section only
 // when the person trusted those bytes; elsewhere from git. A target with no
-// contract yet (this branch brings it) gates on the branch's own.
+// contract yet can gate on the branch's own during standalone use or when
+// bootstrapping through Merge.
 func targetContract(s *session, requireTrusted bool, ws string) (*contract.Contract, string, error) {
 	branchOwn := "this branch's contract (" + s.c.Main + " has none yet)"
 	if host := hostapi.FromEnv(); host != nil {
@@ -354,16 +359,11 @@ func targetContract(s *session, requireTrusted bool, ws string) (*contract.Contr
 		switch {
 		case err != nil:
 			return nil, "", fmt.Errorf("the contract on %s could not be read from COGNIX[WS]: %v", s.c.Main, err)
-		case !p.Found:
-			if requireTrusted {
-				return nil, "", fmt.Errorf("no trusted Dev flow contract on %s", s.c.Main)
-			}
-			return s.c, branchOwn, nil
-		case !p.Trusted:
+		case p.Found && !p.Trusted:
 			return nil, "", fmt.Errorf("the Dev flow contract on %s is not trusted yet: the person reviews .picode.json in the workspace's Settings › Scripts, then land again", s.c.Main)
-		case len(p.Section) == 0 || string(p.Section) == "null":
-			if requireTrusted {
-				return nil, "", fmt.Errorf("no trusted Dev flow contract on %s", s.c.Main)
+		case !p.Found || len(p.Section) == 0 || string(p.Section) == "null":
+			if requireTrusted || s.c.Land != "" {
+				return nil, "", fmt.Errorf("no trusted Dev flow contract on %s; landCommand requires a trusted target contract", s.c.Main)
 			}
 			return s.c, branchOwn, nil
 		}

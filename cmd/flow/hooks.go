@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/internal/contract"
 	"github.com/cognixws/cognix-devflow/internal/gitx"
 	"github.com/cognixws/cognix-devflow/internal/glob"
@@ -251,6 +252,11 @@ func chain(r *gitx.Repo, name string, args []string, input []byte, stderr io.Wri
 	}
 	cmd := exec.Command(hook, args...)
 	cmd.Dir = r.Root
+	cmd.Env = childenv.Project()
+	// Git can supply a temporary index for the commit being checked.
+	if index, ok := os.LookupEnv("GIT_INDEX_FILE"); ok {
+		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
+	}
 	cmd.Stdin = strings.NewReader(string(input))
 	cmd.Stdout, cmd.Stderr = os.Stdout, stderr
 	if err := cmd.Run(); err != nil {

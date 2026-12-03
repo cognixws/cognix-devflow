@@ -17,12 +17,9 @@ func Project() []string {
 	)
 }
 
-// Flow adds the settings the background flow subprocess needs to locate
-// its data and read the trusted contract or request a merge from the host.
+// Flow builds the environment for background check and close subprocesses.
 func Flow() []string {
-	return append(Project(), selectEnv(
-		"PICODE_URL", "PICODE_CA_FILE", "PICODE_EXT_TOKEN", "PICODE_EXT_DATA", "FLOW_TEST_AS_CLI",
-	)...)
+	return append(Project(), selectEnv("FLOW_TEST_AS_CLI")...)
 }
 
 func selectEnv(keys ...string) []string {

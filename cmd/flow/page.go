@@ -94,7 +94,7 @@ type gate struct {
 }
 
 func readGate(ws pageWorkspace) gate {
-	if out, err := exec.Command("git", "-C", ws.Path, "rev-parse", "--show-toplevel").Output(); err != nil || strings.TrimSpace(string(out)) == "" {
+	if gitOut(ws.Path, "rev-parse", "--show-toplevel") == "" {
 		return gate{State: "not-git"}
 	}
 	p, err := ws.host.Project(ws.ID, "")
@@ -125,7 +125,7 @@ type worktree struct {
 }
 
 func worktrees(repo string) []worktree {
-	cmd := exec.Command("git", "-C", repo, "worktree", "list", "--porcelain")
+	cmd := exec.Command("git", "-C", repo, "-c", "core.fsmonitor=false", "worktree", "list", "--porcelain")
 	cmd.Env = childenv.Project()
 	out, err := cmd.Output()
 	if err != nil {
@@ -676,6 +676,7 @@ func (s *server) pageHooks(w http.ResponseWriter, r *http.Request, ws pageWorksp
 	}
 	cmd := exec.Command(s.exe, "hooks", "--json", verb)
 	cmd.Dir = ws.Path
+	cmd.Env = childenv.Project()
 	out, err := cmd.Output()
 	if err != nil {
 		pageErr(w, http.StatusBadGateway, "Git protection could not be changed here.")

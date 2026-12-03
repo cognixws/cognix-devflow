@@ -514,6 +514,30 @@ func TestLandConcurrentPostsAndBoard(t *testing.T) {
 		{WorkspaceID: "w1", Branch: "feat/topic", AgentID: "a1"},
 		{WorkspaceID: "w2", Branch: "feat/topic", AgentID: "a2"},
 	}
+	tmp := t.TempDir()
+	release := filepath.Join(tmp, "release")
+	landScript := filepath.Join(tmp, "land.sh")
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$PWD" = %q ]; then
+  tries=0
+  while [ ! -f %q ]; do
+    tries=$((tries+1))
+    [ "$tries" -lt 500 ] || exit 3
+    sleep .02
+  done
+fi
+echo "$1"
+`, dir, release)
+	if err := os.WriteFile(landScript, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	defer os.WriteFile(release, nil, 0o600)
+	section, err := json.Marshal(map[string]any{
+		"flow": 1, "landCommand": fmt.Sprintf("sh %q {branch}", landScript),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	const count = 8
 	receipts := make(chan struct{}, count+1)
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -523,7 +547,7 @@ func TestLandConcurrentPostsAndBoard(t *testing.T) {
 		case "/api/ext/v1/work/streams":
 			writeJSON(w, map[string]any{"streams": streams})
 		case "/api/ext/v1/workspaces/w1/project", "/api/ext/v1/workspaces/w2/project":
-			writeJSON(w, map[string]any{"found": true, "trusted": true, "section": json.RawMessage(`{"flow":1,"landCommand":"echo {branch}"}`)})
+			writeJSON(w, map[string]any{"found": true, "trusted": true, "section": json.RawMessage(section)})
 		case "/api/ext/v1/agents":
 			writeJSON(w, map[string]any{"agents": []hostapi.Agent{{ID: "primary", Running: true, WorkDir: dir}}})
 		case "/api/ext/v1/messages":
@@ -540,25 +564,8 @@ func TestLandConcurrentPostsAndBoard(t *testing.T) {
 	if caller, err := landCaller("w1", dir); err != nil || caller != "primary" {
 		t.Fatalf("primary checkout caller: %q %v", caller, err)
 	}
-	tmp := t.TempDir()
-	release := filepath.Join(tmp, "release")
-	exe := filepath.Join(tmp, "flow")
-	script := fmt.Sprintf(`#!/bin/sh
-if [ "$PWD" = %q ]; then
-  tries=0
-  while [ ! -f %q ]; do
-    tries=$((tries+1))
-    [ "$tries" -lt 500 ] || exit 3
-    sleep .02
-  done
-fi
-echo '{"ok":true}'
-`, wt, release)
-	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	defer os.WriteFile(release, nil, 0o600)
-	s := &server{data: tmp, exe: exe, token: "token", sem: make(chan struct{}, 2), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+
+	s := &server{data: tmp, token: "token", sem: make(chan struct{}, 2), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
 	post := func(workspace, path string) (*Run, error) {
 		body, _ := json.Marshal(startReq{Kind: "land", WorkDir: path, Workspace: workspace})
 		req := httptest.NewRequest("POST", "/runs", bytes.NewReader(body))

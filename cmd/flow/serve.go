@@ -282,16 +282,28 @@ func (s *server) runCommand(finished *Run, request startReq) {
 			return
 		}
 	}
-	cmd := exec.Command(s.exe, append([]string{finished.Kind, "--json"}, finished.Args...)...)
-	cmd.Dir = finished.WorkDir
-	cmd.Env = append(childenv.Flow(), "FLOW_AGENT="+finished.Agent, "FLOW_WORKSPACE="+finished.Workspace, "FLOW_RUN="+finished.ID)
+	args := append([]string{"--json"}, finished.Args...)
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			finished.ExitCode = ee.ExitCode()
-		} else {
+	var err error
+	if finished.Kind == "land" {
+		// Keep Host API credentials in the server process.
+		err = cmdLandIn(finished.WorkDir, finished.Workspace, finished.Agent, finished.ID, args, &stdout)
+	} else {
+		cmd := exec.Command(s.exe, append([]string{finished.Kind}, args...)...)
+		cmd.Dir = finished.WorkDir
+		cmd.Env = childenv.Flow()
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err = cmd.Run()
+	}
+	if err != nil {
+		var landExit exitError
+		var childExit *exec.ExitError
+		switch {
+		case errors.As(err, &landExit):
+			finished.ExitCode = landExit.code
+		case errors.As(err, &childExit):
+			finished.ExitCode = childExit.ExitCode()
+		default:
 			finished.ExitCode = 1
 			if stderr.Len() == 0 {
 				stderr.WriteString(err.Error())
