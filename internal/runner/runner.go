@@ -11,6 +11,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"io"
 	"os"
 	"os/exec"
@@ -115,7 +116,7 @@ func once(ctx context.Context, s Spec, log io.Writer, attempt int) (ok, timedOut
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "/bin/sh", "-c", s.Command)
 	cmd.Dir = s.Dir
-	cmd.Env = append(os.Environ(), s.Env...)
+	cmd.Env = append(childenv.Project(), s.Env...)
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 )
 
 // gitE runs git and returns its error output, for refusals.
@@ -13,7 +15,7 @@ func gitE(t *testing.T, dir string, env []string, args ...string) (string, error
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@e", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@e"), env...)
+	cmd.Env = append(append(childenv.Project(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@e", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@e"), env...)
 	b, err := cmd.CombinedOutput()
 	return string(b), err
 }

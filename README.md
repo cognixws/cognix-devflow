@@ -9,7 +9,7 @@ The engine never calls `go`, `npm` or `pytest` on its own: your project says
 which commands are its checks and which paths make each one run. Everything
 else is the same for every repository.
 
-Status: **0.2** — the `flow` engine, the agent side (tools for the eight
+Status: **0.13** — the `flow` engine, the agent side (tools for the eight
 agent CLIs, craft skills, the background process) and the **Dev flow**
 workspace page (Board, Checks, Activity), with "Set up with an agent" for a
 repository that has no contract yet, and **git protection** per clone
@@ -27,7 +27,7 @@ each answer ends with the next step:
 | `status` | Branch, ahead/behind, uncommitted files, the checks this change needs, what is owed, the next step |
 | `check` | The checks this change needs, or `full=true`; waits up to 40 s, else returns a run id |
 | `close` | Checks (reusing passes), the project's rules, what is owed; `strict=true` before landing |
-| `land` | First runs the checks the contract **on the target branch** selects (inside COGNIX[WS], only a contract the person trusted counts), then the project's own land command (contract `land`) or COGNIX[WS]'s Merge where the workspace lets agents merge; otherwise the person merges in Merge |
+| `land` | Land your checkout, or pass `branch` to land a branch owned by an agent you created. Both start with checks selected by the trusted target contract. |
 | `wait` | Keep waiting for a run that answered "still running" |
 | `debt` | Add a debt to a topic file, or mark one paid |
 | `adr` | Seed a decision record with the next free number |
@@ -54,12 +54,55 @@ land it or open its agent. **Queue**: what runs now, the land queue in
 order (move a waiting ticket earlier, later or first, or stop it; nothing
 passes the ticket holding the target) and the recent verdicts. **Checks**
 and **Activity**. The same queue is a **Queue** tab of the bottom dock. A
-project without `land` lands through COGNIX[WS]'s Merge, and the tab shows
-that queue read only (ordered and stopped on the Merge cards); a project with
-`land` but no `queue` shows only the Dev flow's own runs.
+project without a land command lands through COGNIX[WS]'s Merge, and the tab shows
+that queue read only (ordered and stopped on the Merge cards); a project with a land command
+and no `queue` shows only the Dev flow's own runs.
 
 The package carries prebuilt engines for Linux and macOS (`bin/`);
 elsewhere `bin/flow.sh` builds one with Go on first use.
+
+### Landing
+
+Agents call `land` with no arguments for their checkout. A creator calls
+`land` with `{"branch":"feat/example"}` for the branch of an agent they
+created in the same workspace. The person selects a branch on the Dev flow
+Board. Named-branch lands require a project command. Self lands can use
+COGNIX[WS] Merge when the project has no command and the workspace permits it.
+
+For example, set `"land":"coordinator"` and
+`"landCommand":"./scripts/land.sh {branch}"` inside `extensions.devflow`.
+The contract on the target branch controls the mode and must be trusted
+in COGNIX[WS]. A land command receives a branch name consisting of letters,
+digits, underscores, dots, slashes or hyphens.
+
+| Caller and branch | `agent` | `coordinator` | `both` |
+|---|---|---|---|
+| Agent omits branch | Admit | Refuse | Admit |
+| Creator names a branch owned by their agent | Refuse | Admit | Admit |
+| The branch owner names their branch without being its agent's creator | Refuse | Refuse | Refuse |
+| Another agent names an owned branch | Refuse | Refuse | Refuse |
+| Agent names a branch with no owning agent | Refuse | Refuse | Refuse |
+| Person selects a branch with an owning agent | Refuse | Admit | Admit |
+| Person selects a branch without an owning agent | Refuse | Admit | Admit |
+
+| Admission | Repository queue | Result |
+|---|---|---|
+| Admit | Empty | Start the run |
+| Admit | Busy | Join the same FIFO queue for both modes and return position and run ID |
+| Refuse | Empty or busy | Return the refusal before creating a run |
+
+For a long or queued land, call `wait` with the returned run ID. Agents
+receive completion messages. When the caller and the branch agent differ,
+both receive the verdict. The person receives an Inbox receipt for a land
+they started. Project command and check failures include their logs when
+available, with the failure reason and log path in the receipt. Dev flow
+delivers these receipts after releasing the queue slot. An archived agent
+no longer owns a branch for named-branch landing. Project commands and
+checks receive an allowlisted environment with toolchain and Git settings.
+
+Before a project land command runs, Dev flow checks divergent branches for
+conflicts using Git 2.38 or later. It names the conflicting paths, including
+append-only indexes, so the branch agent can resolve them.
 
 ## Install
 
@@ -115,7 +158,8 @@ Add a section to `.picode.json` at the root of your repository:
 | `audit` | Defaults for COGNIX[WS]'s page audit (the browser tool's `audit` verb, which `ui-review` runs on each captured state): `minFontPx` (the small-text floor, default 10), `ignore` (up to 20 CSS selectors left out, such as a third-party widget) and `rules` (a subset of `contrast`, `placeholder-contrast`, `clipped-text`, `covered-text`, `clipped-layer`, `tiny-text`, `page-overflow`). The engine only checks their shape |
 | `noteMaxLines` | Default 25 |
 | `quarantine` | A file of test names (one per line) whose failures do not fail a check |
-| `land` | The project's own land command, run from the main checkout with `{branch}` filled in; without it, changes land through Merge |
+| `land` | `agent` enables self land, `coordinator` enables named-branch land, and `both` enables both (default). An existing command string containing `{branch}` still means the project's command in `both` mode. |
+| `landCommand` | A one-line shell command containing `{branch}`. Both modes use the trusted target contract. Self land runs the command from the primary checkout. Named-branch land runs it from the named worktree. |
 | `queue` | The project's own land queue, for the person: `list` prints `{"tickets":[{"ticket","branch","state","ageSeconds"}]}` in order; `move` (with `{ticket}` and `{move}`, which becomes `--front`, `--before <ticket>` or `--after <ticket>`) and `drop` (with `{ticket}`) change one ticket; `red` names a file whose presence means the target's own checks failed and the queue waits. Commands run from the main checkout |
 
 Patterns are relative to the repository root; `**` matches any number of

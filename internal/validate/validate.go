@@ -6,13 +6,13 @@ package validate
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"path"
 	"regexp"
 	"sort"
 	"strings"
 
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/internal/contract"
 	"github.com/cognixws/cognix-devflow/internal/gitx"
 	"github.com/cognixws/cognix-devflow/internal/glob"
@@ -311,7 +311,7 @@ func generated(in Input) []Finding {
 	for _, g := range in.Contract.Generated {
 		cmd := exec.Command("/bin/sh", "-c", g.Run)
 		cmd.Dir = in.Repo.Root
-		cmd.Env = os.Environ()
+		cmd.Env = childenv.Project()
 		if b, err := cmd.CombinedOutput(); err != nil {
 			out = append(out, Finding{Level: Fail, Code: "generated-run", Message: fmt.Sprintf("%s failed: %s", g.Run, trim(strings.TrimSpace(string(b)), 300))})
 			continue

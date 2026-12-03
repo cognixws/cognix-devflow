@@ -85,7 +85,11 @@ func cmdToolsExec(stdin io.Reader, stdout io.Writer) error {
 		}
 		return writeTool(stdout, viaProcess(req.Context.DataDir, "close", dir, args))
 	case "land":
-		return writeTool(stdout, viaProcessAs(req.Context.DataDir, "land", dir, nil, req.Context.Agent, req.Context.Workspace))
+		branch := str("branch")
+		if _, present := a["branch"]; present && branch == "" {
+			return writeTool(stdout, toolError("Name a non-empty branch or omit branch to land your own checkout."))
+		}
+		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: "land", WorkDir: dir, Workspace: req.Context.Workspace, Branch: branch}))
 	case "wait":
 		return writeTool(stdout, waitRun(req.Context.DataDir, str("run")))
 	case "debt":
@@ -191,17 +195,20 @@ func call(info serveInfo, method, path string, body any) (*Run, error) {
 }
 
 func viaProcess(dataDir, kind, dir string, args []string) toolResult {
-	return viaProcessAs(dataDir, kind, dir, args, "", "")
+	return submitRun(dataDir, startReq{WorkDir: dir, Kind: kind, Args: args})
 }
 
-func viaProcessAs(dataDir, kind, dir string, args []string, agent, workspace string) toolResult {
+func submitRun(dataDir string, request startReq) toolResult {
 	info, err := readServe(dataDir)
 	if err != nil {
-		return processDown(kind)
+		return processDown(request.Kind)
 	}
-	run, err := call(info, "POST", "/runs", startReq{WorkDir: dir, Kind: kind, Args: args, Agent: agent, Workspace: workspace})
+	run, err := call(info, "POST", "/runs", request)
 	if err != nil {
-		return processDown(kind)
+		return toolError(err.Error())
+	}
+	if run.Position > 1 {
+		return runResult(run)
 	}
 	run, err = call(info, "GET", "/runs/"+run.ID+"?wait="+strconv.Itoa(toolWait), nil)
 	if err != nil {
@@ -228,6 +235,12 @@ func waitRun(dataDir, id string) toolResult {
 // runResult renders a run the way the CLI would print it.
 func runResult(run *Run) toolResult {
 	if run.State == "running" {
+		if run.Position > 1 {
+			return toolResult{
+				Content:           []toolContent{{Type: "text", Text: fmt.Sprintf("Still running: land is queued at position %d (run %s). Call wait with run %q.", run.Position, run.ID, run.ID)}},
+				StructuredContent: map[string]any{"run": run.ID, "state": run.State, "position": run.Position},
+			}
+		}
 		return toolResult{
 			Content:           []toolContent{{Type: "text", Text: fmt.Sprintf("Still running %s (run %s, started %s ago). Call wait with run %q to keep waiting; do other work meanwhile.", run.Kind, run.ID, time.Since(run.StartedAt).Round(time.Second), run.ID)}},
 			StructuredContent: map[string]any{"run": run.ID, "state": run.State},
@@ -267,6 +280,10 @@ func runResult(run *Run) toolResult {
 		m = map[string]any{}
 	}
 	m["run"] = run.ID
+	if run.ReceiptError != "" {
+		text += "\n" + run.ReceiptError
+		m["receiptError"] = run.ReceiptError
+	}
 	return toolResult{Content: []toolContent{{Type: "text", Text: text}}, StructuredContent: m, IsError: run.ExitCode != 0}
 }
 

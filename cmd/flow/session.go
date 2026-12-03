@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cognixws/cognix-devflow/internal/agentsmd"
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/internal/contract"
 	"github.com/cognixws/cognix-devflow/internal/gitx"
 	"github.com/cognixws/cognix-devflow/internal/goaffected"
@@ -45,13 +46,20 @@ func repoRoot(dir string) (string, error) {
 }
 
 func openSession(withUncommitted bool) (*session, error) {
-	r, err := gitx.Open(".")
+	return openSessionIn(".", withUncommitted, "")
+}
+
+func openSessionIn(dir string, withUncommitted bool, target string) (*session, error) {
+	r, err := gitx.Open(dir)
 	if err != nil {
 		return nil, err
 	}
 	c, err := contract.Load(r.Root)
 	if err != nil {
 		return nil, err
+	}
+	if target != "" {
+		c.Main = target
 	}
 	s := &session{repo: r, c: c, branch: r.Branch()}
 	if s.head, err = r.Head(); err != nil {
@@ -184,6 +192,7 @@ func (s *session) expand(ch contract.Check, changed []string) (string, error) {
 	}
 	cmd := exec.Command("/bin/sh", "-c", ch.Affected)
 	cmd.Dir = s.repo.Root
+	cmd.Env = childenv.Project()
 	cmd.Stdin = strings.NewReader(strings.Join(changed, "\n") + "\n")
 	b, err := cmd.Output()
 	if err != nil {

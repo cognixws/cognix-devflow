@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/internal/contract"
 	"github.com/cognixws/cognix-devflow/internal/docsops"
 	"github.com/cognixws/cognix-devflow/internal/gitx"
@@ -104,18 +106,27 @@ type landOut struct {
 	Branch  string `json:"branch"`
 	Command string `json:"command,omitempty"`
 	Tail    string `json:"tail,omitempty"`
+	Log     string `json:"log,omitempty"`
 	Next    string `json:"next"`
 }
 
-// cmdLand runs the project's own land command from the main checkout. A
-// project without one lands through COGNIX[WS]'s Merge.
+var shellBranch = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
+
+// cmdLand runs the project's land command or hands a self land to Merge.
 func cmdLand(args []string, w io.Writer) error {
+	return cmdLandIn(".", os.Getenv("FLOW_WORKSPACE"), os.Getenv("FLOW_AGENT"), os.Getenv("FLOW_RUN"), args, w)
+}
+
+func cmdLandIn(dir, workspace, agent, runID string, args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("land", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "machine output")
+	delegated := fs.Bool("delegated", false, "run a named branch's land command in its worktree")
+	expected := fs.String("expect-branch", "", "branch pinned when queued")
+	target := fs.String("target", "", "the landing target selected by the workspace")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	s, err := openSession(false)
+	s, err := openSessionIn(dir, false, *target)
 	if err != nil {
 		return err
 	}
@@ -123,48 +134,130 @@ func cmdLand(args []string, w io.Writer) error {
 	switch {
 	case s.branch == "" || s.branch == s.c.Main:
 		out.Next = "land a change's branch, not " + or(s.branch, "a detached HEAD")
+	case *expected != "" && s.branch != *expected:
+		out.Next = fmt.Sprintf("the queued worktree switched from %q to %q", *expected, s.branch)
 	case len(s.dirty) > 0:
 		out.Next = "commit or discard the uncommitted paths first"
 	}
 	if out.Next != "" {
 		return emitLand(w, *asJSON, out, 1)
 	}
-	// ADR-0401 F4d: the checks that decide the land are the target's — a
-	// branch that changes its own checks does not decide its own merge.
-	if msg, tail := gateOnTarget(s); msg != "" {
-		out.Next, out.Tail = msg, tail
+	tc, source, err := targetContract(s, *delegated, workspace)
+	if err != nil {
+		out.Next = err.Error()
 		return emitLand(w, *asJSON, out, 1)
 	}
-	if s.c.Land == "" {
-		return landThroughMerge(w, *asJSON, out)
+	if err := allowLandMode(tc.LandMode, *delegated); err != nil {
+		out.Next = err.Error()
+		return emitLand(w, *asJSON, out, 1)
 	}
-	root, err := mainCheckout(s.repo)
-	if err != nil {
-		return err
+	command := tc.Land
+	if *delegated && command == "" {
+		out.Next = "set landCommand in the target contract to land a named branch through Dev flow"
+		return emitLand(w, *asJSON, out, 1)
 	}
-	out.Command = strings.ReplaceAll(s.c.Land, "{branch}", s.branch)
+	if msg, tail, logPath := gateOnTarget(s, tc, source); msg != "" {
+		out.Next, out.Tail, out.Log = msg, tail, logPath
+		return emitLand(w, *asJSON, out, 1)
+	}
+	if command == "" {
+		return landThroughMerge(w, *asJSON, out, agent)
+	}
+	if !shellBranch.MatchString(s.branch) || strings.HasPrefix(s.branch, "-") {
+		out.Next = fmt.Sprintf("branch %q contains characters unsupported by landCommand", s.branch)
+		return emitLand(w, *asJSON, out, 1)
+	}
+	if err := landConflicts(s); err != nil {
+		out.Next = err.Error()
+		return emitLand(w, *asJSON, out, 1)
+	}
+	root := s.repo.Root
+	if !*delegated {
+		root, err = mainCheckout(s.repo)
+		if err != nil {
+			return err
+		}
+	}
+	out.Command = strings.ReplaceAll(command, "{branch}", s.branch)
+	out.Log, _ = filepath.Abs(filepath.Join(s.dataDir(), "logs", s.slug(), "land-"+or(runID, randHex(6))+".log"))
 	cmd := exec.Command("/bin/sh", "-c", out.Command)
 	cmd.Dir = root
-	cmd.Env = os.Environ()
-	b, err := cmd.CombinedOutput()
-	out.Tail = strings.Join(lastLines(strings.TrimRight(string(b), "\n"), 15), "\n")
-	out.OK = err == nil
-	if out.OK {
+	cmd.Env = childenv.Project()
+	out.Tail, err = runLandCommand(cmd, out.Log)
+	if err == nil {
+		out.OK = true
 		out.Next = "landed: " + s.branch + " is on " + s.c.Main
 		return emitLand(w, *asJSON, out, 0)
 	}
-	out.Next = "the land stopped; read the tail, fix, close again and retry"
+	out.Next = "project land command failed: " + err.Error()
+	if paths := gitOut(root, "diff", "--name-only", "--diff-filter=U"); paths != "" {
+		out.Next += "; conflicting files: " + strings.Join(strings.Split(strings.TrimSpace(paths), "\n"), ", ")
+	}
 	return emitLand(w, *asJSON, out, 1)
+}
+
+func allowLandMode(mode string, delegated bool) error {
+	switch {
+	case delegated && mode == "agent":
+		return errors.New("land mode agent permits only landing the caller's own checkout without branch")
+	case !delegated && mode == "coordinator":
+		return errors.New("land mode coordinator requires a named branch and its agent's creator or the person")
+	}
+	return nil
+}
+
+func landConflicts(s *session) error {
+	if s.ahead == 0 || s.behind == 0 {
+		return nil
+	}
+	// merge-tree computes conflict paths without changing HEAD, index or files.
+	out, err := s.repo.Git("merge-tree", "--write-tree", "--name-only", "-z", s.head, s.mainRev)
+	if err == nil {
+		return nil
+	}
+	fields := strings.Split(out, "\x00")
+	var paths []string
+	for _, path := range fields[1:] {
+		if path == "" {
+			break
+		}
+		paths = append(paths, fmt.Sprintf("%q", path))
+	}
+	if len(paths) > 0 {
+		return fmt.Errorf("merge with %s conflicts in %s; resolve these files before landing", s.c.Main, strings.Join(paths, ", "))
+	}
+	return fmt.Errorf("could not check for merge conflicts with %s: %w", s.c.Main, err)
+}
+
+func runLandCommand(cmd *exec.Cmd, path string) (string, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", err
+	}
+	log, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return "", err
+	}
+	defer log.Close()
+	cmd.Stdout, cmd.Stderr = log, log
+	err = cmd.Run()
+	if size, seekErr := log.Seek(0, io.SeekEnd); seekErr == nil {
+		log.Seek(max(0, size-8192), io.SeekStart)
+	}
+	tail, _ := io.ReadAll(io.LimitReader(log, 8192))
+	return strings.Join(lastLines(strings.TrimRight(string(tail), "\n"), 15), "\n"), err
 }
 
 func emitLand(w io.Writer, asJSON bool, out landOut, code int) error {
 	if asJSON {
 		json.NewEncoder(w).Encode(out)
 	} else {
+		fmt.Fprintln(w, "Next:", out.Next)
+		if out.Log != "" {
+			fmt.Fprintln(w, "Log:", out.Log)
+		}
 		if out.Tail != "" {
 			fmt.Fprintln(w, out.Tail)
 		}
-		fmt.Fprintln(w, "Next:", out.Next)
 	}
 	if code != 0 {
 		return exitError{code}
@@ -197,8 +290,8 @@ func emit(w io.Writer, asJSON bool, v any, text string) error {
 // landThroughMerge asks COGNIX[WS]'s Merge for the agent's change (Who
 // merges, ADR-0401 F4c) and waits for the outcome. Outside COGNIX[WS], or
 // where the person merges, it says so.
-func landThroughMerge(w io.Writer, asJSON bool, out landOut) error {
-	host, agent := hostapi.FromEnv(), os.Getenv("FLOW_AGENT")
+func landThroughMerge(w io.Writer, asJSON bool, out landOut, agent string) error {
+	host := hostapi.FromEnv()
 	if host == nil || agent == "" {
 		out.Next = "this project lands through Merge in COGNIX[WS]: the change is ready when close passes; ask the person to merge it from the Merge tab"
 		return emitLand(w, asJSON, out, 1)
@@ -237,8 +330,13 @@ func landThroughMerge(w io.Writer, asJSON bool, out landOut) error {
 		// ADR-0411 D5: a conflict with the target; when this agent was asked
 		// it got the request as a message, and the queue reads its next commit.
 		out.Next = "conflicts with " + or(e.Target, "the target") + ": merge it into your branch, resolve, run the checks, commit with a Decision block; Merge reads the new commit on its own"
-		if e.Conflict != nil && e.Conflict.WaitsFor == "person" {
-			out.Next = "conflicts with " + or(e.Target, "the target") + "; it waits for the person in Merge"
+		if e.Conflict != nil {
+			if e.Conflict.WaitsFor == "person" {
+				out.Next = "conflicts with " + or(e.Target, "the target") + "; it waits for the person in Merge"
+			}
+			if len(e.Conflict.Files) > 0 {
+				out.Next += "; conflicting files: " + strings.Join(e.Conflict.Files, ", ")
+			}
 		}
 	default:
 		out.Next = "still merging after 50 minutes; the Merge tab shows where it is"
@@ -249,19 +347,24 @@ func landThroughMerge(w io.Writer, asJSON bool, out landOut) error {
 // targetContract is the contract as it stands on the target branch. Inside
 // COGNIX[WS] it is read through the Host API, which hands the section only
 // when the person trusted those bytes; elsewhere from git. A target with no
-// contract yet (this branch brings it) gates on the branch's own.
-func targetContract(s *session) (*contract.Contract, string, error) {
+// contract yet can gate on the branch's own during standalone use or when
+// bootstrapping through Merge.
+func targetContract(s *session, requireTrusted bool, ws string) (*contract.Contract, string, error) {
 	branchOwn := "this branch's contract (" + s.c.Main + " has none yet)"
-	if host, ws := hostapi.FromEnv(), os.Getenv("FLOW_WORKSPACE"); host != nil && ws != "" {
+	if host := hostapi.FromEnv(); host != nil {
+		if ws == "" {
+			return nil, "", errors.New("landing through COGNIX[WS] requires a workspace to read the trusted target contract")
+		}
 		p, err := host.Project(ws, s.c.Main)
 		switch {
 		case err != nil:
 			return nil, "", fmt.Errorf("the contract on %s could not be read from COGNIX[WS]: %v", s.c.Main, err)
-		case !p.Found:
-			return s.c, branchOwn, nil
-		case !p.Trusted:
+		case p.Found && !p.Trusted:
 			return nil, "", fmt.Errorf("the Dev flow contract on %s is not trusted yet: the person reviews .picode.json in the workspace's Settings › Scripts, then land again", s.c.Main)
-		case len(p.Section) == 0 || string(p.Section) == "null":
+		case !p.Found || len(p.Section) == 0 || string(p.Section) == "null":
+			if requireTrusted || s.c.Land != "" {
+				return nil, "", fmt.Errorf("no trusted Dev flow contract on %s; landCommand requires a trusted target contract", s.c.Main)
+			}
 			return s.c, branchOwn, nil
 		}
 		c, err := contract.Parse(p.Section)
@@ -269,6 +372,9 @@ func targetContract(s *session) (*contract.Contract, string, error) {
 			return nil, "", fmt.Errorf("the contract on %s does not parse: %v", s.c.Main, err)
 		}
 		return c, "the contract on " + s.c.Main, nil
+	}
+	if requireTrusted {
+		return nil, "", errors.New("named-branch land requires a trusted target contract from COGNIX[WS]")
 	}
 	b, err := s.repo.Git("show", s.mainRev+":"+contract.File)
 	if err != nil {
@@ -287,18 +393,18 @@ func targetContract(s *session) (*contract.Contract, string, error) {
 // gateOnTarget runs the checks the target's contract selects for this
 // change (a green run of the same content is reused). It answers why the
 // land must stop, or "".
-func gateOnTarget(s *session) (string, string) {
-	tc, src, err := targetContract(s)
-	if err != nil {
-		return err.Error(), ""
-	}
+func gateOnTarget(s *session, tc *contract.Contract, src string) (string, string, string) {
 	gate := *s
 	gate.c = tc
 	gate.selected = scope.Select(tc, s.changed)
 	for _, r := range gate.runChecks(gate.selected.Checks, true, s.changed) {
 		if !r.OK && r.Skipped == "" {
-			return "check " + r.Name + " failed under " + src + "; fix it, close again and land", r.Tail
+			logPath := r.LogPath
+			if logPath != "" {
+				logPath, _ = filepath.Abs(logPath)
+			}
+			return "check " + r.Name + " failed under " + src + "; fix it, close again and land", r.Tail, logPath
 		}
 	}
-	return "", ""
+	return "", "", ""
 }

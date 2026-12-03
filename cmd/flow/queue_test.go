@@ -334,9 +334,8 @@ func TestLandThroughMergeWaitingStates(t *testing.T) {
 		}))
 		t.Setenv("PICODE_URL", host.URL)
 		t.Setenv("PICODE_EXT_TOKEN", "tok")
-		t.Setenv("FLOW_AGENT", "a1")
 		var buf strings.Builder
-		err := landThroughMerge(&buf, false, landOut{Branch: "feat/x"})
+		err := landThroughMerge(&buf, false, landOut{Branch: "feat/x"}, "a1")
 		host.Close()
 		if err == nil || !strings.Contains(buf.String(), tc.want) {
 			t.Fatalf("%v: err %v, out %q, want %q", tc.entry["state"], err, buf.String(), tc.want)

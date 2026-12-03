@@ -88,9 +88,10 @@ type Contract struct {
 	BranchPrefix string           `json:"branchPrefix,omitempty"`
 	NoteMaxLines int              `json:"noteMaxLines,omitempty"`
 	Quarantine   string           `json:"quarantine,omitempty"`
-	// Land is the project's own land command, run from the main checkout
-	// with {branch} filled in. Without it, changes land through Merge.
-	Land string `json:"land,omitempty"`
+	// Land selects the landing mode (or holds a legacy command).
+	LandSetting json.RawMessage `json:"land,omitempty"`
+	Land        string          `json:"landCommand,omitempty"`
+	LandMode    string          `json:"-"`
 	// UI names the paths whose change owes a UI review (module ui-review);
 	// empty means the usual front-end files.
 	UI []string `json:"ui,omitempty"`
@@ -198,6 +199,23 @@ func Parse(section []byte) (*Contract, error) {
 	var c Contract
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("extensions.%s: %w", ID, err)
+	}
+	setting := "both"
+	if len(c.LandSetting) != 0 {
+		if bytes.Equal(c.LandSetting, []byte("null")) || json.Unmarshal(c.LandSetting, &setting) != nil {
+			return nil, errors.New("land must be agent, coordinator or both")
+		}
+	}
+	switch setting {
+	case "both":
+		c.LandMode = "both"
+	case "agent", "coordinator":
+		c.LandMode = setting
+	default:
+		if c.Land != "" || !strings.Contains(setting, "{branch}") {
+			return nil, errors.New("land must be agent, coordinator or both (put the command in landCommand)")
+		}
+		c.Land, c.LandMode = setting, "both"
 	}
 	if err := c.validate(); err != nil {
 		return nil, fmt.Errorf("extensions.%s: %w", ID, err)
@@ -312,7 +330,7 @@ func (c *Contract) validate() error {
 		}
 	}
 	if c.Land != "" && (!oneLine(c.Land) || !strings.Contains(c.Land, "{branch}")) {
-		return errors.New("land must be one line naming {branch}")
+		return errors.New("landCommand must be one line naming {branch}")
 	}
 	if q := c.Queue; q != nil {
 		if !oneLine(q.List) {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/skills"
 )
 
@@ -70,6 +71,7 @@ func TestSetupOffersQueryCostOnlyWithADatabase(t *testing.T) {
 			write(t, dir, c.files)
 			git(t, dir, "add", "-A")
 			cmd := exec.Command("sh", "-c", cmdline)
+			cmd.Env = childenv.Project()
 			cmd.Dir = dir
 			out, err := cmd.Output()
 			if err != nil {

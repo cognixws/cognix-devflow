@@ -24,25 +24,29 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 )
 
 // Run is one long command the background process ran for an agent or a
 // person: check, close or land in a checkout.
 type Run struct {
-	ID        string          `json:"id"`
-	Kind      string          `json:"kind"`
-	WorkDir   string          `json:"workDir"`
-	Branch    string          `json:"branch,omitempty"`
-	Agent     string          `json:"agent,omitempty"`
-	Workspace string          `json:"workspace,omitempty"`
-	Args      []string        `json:"args"`
-	State     string          `json:"state"` // running | done | interrupted
-	ExitCode  int             `json:"exitCode"`
-	StartedAt time.Time       `json:"startedAt"`
-	EndedAt   *time.Time      `json:"endedAt,omitempty"`
-	Result    json.RawMessage `json:"result,omitempty"`
-	Stderr    string          `json:"stderr,omitempty"`
+	ID           string          `json:"id"`
+	Kind         string          `json:"kind"`
+	WorkDir      string          `json:"workDir"`
+	Branch       string          `json:"branch,omitempty"`
+	Agent        string          `json:"agent,omitempty"`
+	Workspace    string          `json:"workspace,omitempty"`
+	Owner        string          `json:"owner,omitempty"`
+	Position     int             `json:"position,omitempty"`
+	ReceiptError string          `json:"receiptError,omitempty"`
+	Args         []string        `json:"args"`
+	State        string          `json:"state"` // running | done | interrupted
+	ExitCode     int             `json:"exitCode"`
+	StartedAt    time.Time       `json:"startedAt"`
+	EndedAt      *time.Time      `json:"endedAt,omitempty"`
+	Result       json.RawMessage `json:"result,omitempty"`
+	Stderr       string          `json:"stderr,omitempty"`
 }
 
 var runKinds = map[string]bool{"check": true, "close": true, "land": true}
@@ -55,6 +59,7 @@ type server struct {
 	mu    sync.Mutex
 	runs  map[string]*Run
 	done  map[string]chan struct{}
+	lands map[string][]*Run
 }
 
 // serveInfo is what tool calls read to reach the process.
@@ -135,7 +140,7 @@ func (s *server) load() {
 			continue
 		}
 		if r.State == "running" {
-			r.State = "interrupted"
+			r.State, r.Position = "interrupted", 0
 			now := time.Now().UTC()
 			r.EndedAt = &now
 			s.save(&r)
@@ -160,11 +165,16 @@ func (s *server) auth(h http.HandlerFunc) http.HandlerFunc {
 }
 
 type startReq struct {
-	WorkDir   string   `json:"workDir"`
-	Kind      string   `json:"kind"`
-	Args      []string `json:"args"`
-	Agent     string   `json:"agent,omitempty"` // the agent that asked, for a land through the core
-	Workspace string   `json:"workspace,omitempty"`
+	WorkDir        string   `json:"workDir"`
+	Kind           string   `json:"kind"`
+	Args           []string `json:"args"`
+	Agent          string   `json:"agent,omitempty"` // the agent that asked, for a land through the core
+	Workspace      string   `json:"workspace,omitempty"`
+	Branch         string   `json:"branch,omitempty"`
+	person         bool
+	repository     string
+	owner          string
+	resolvedBranch string
 }
 
 func (s *server) start(w http.ResponseWriter, r *http.Request) {
@@ -183,65 +193,161 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "workDir is not a folder", http.StatusBadRequest)
 		return
 	}
+	req.Agent = ""
+	if req.Kind == "land" {
+		agent, err := landCaller(req.Workspace, req.WorkDir)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		req.Agent = agent
+		if err := prepareLand(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+	}
 	writeJSON(w, s.startRun(req))
 }
 
 // startRun starts a run, or answers the same one already running in that
 // folder with the same kind and flags.
 func (s *server) startRun(req startReq) *Run {
+	branch := req.resolvedBranch
+	if req.Kind != "land" {
+		branch = branchOf(req.WorkDir)
+	}
 	s.mu.Lock()
 	for _, x := range s.runs {
-		if x.State == "running" && x.WorkDir == req.WorkDir && x.Kind == req.Kind && strings.Join(x.Args, " ") == strings.Join(req.Args, " ") {
+		if req.Kind != "land" && x.State == "running" && x.WorkDir == req.WorkDir && x.Kind == req.Kind && strings.Join(x.Args, " ") == strings.Join(req.Args, " ") {
+			snapshot := *x
 			s.mu.Unlock()
-			return x
+			return &snapshot
 		}
 	}
 	id := time.Now().UTC().Format("20060102T150405") + "-" + randHex(3)
-	run := &Run{ID: id, Kind: req.Kind, WorkDir: req.WorkDir, Branch: branchOf(req.WorkDir), Args: append([]string{}, req.Args...), Agent: req.Agent, Workspace: req.Workspace, State: "running", StartedAt: time.Now().UTC()}
+	run := &Run{ID: id, Kind: req.Kind, WorkDir: req.WorkDir, Branch: branch, Args: append([]string{}, req.Args...), Agent: req.Agent, Owner: req.owner, Workspace: req.Workspace, State: "running", StartedAt: time.Now().UTC()}
 	s.runs[id] = run
 	done := make(chan struct{})
 	s.done[id] = done
+	var previous chan struct{}
+	if req.Kind == "land" {
+		if s.lands == nil {
+			s.lands = map[string][]*Run{}
+		}
+		queue := s.lands[req.repository]
+		if len(queue) > 0 {
+			previous = s.done[queue[len(queue)-1].ID]
+		}
+		run.Position = len(queue) + 1
+		s.lands[req.repository] = append(queue, run)
+	}
+	snapshot := *run
 	s.save(run)
 	s.mu.Unlock()
 	s.announce(run)
-	go s.execute(run, done)
-	return run
+	go s.execute(run, done, previous, req, s.runCommand)
+	return &snapshot
 }
 
-func (s *server) execute(run *Run, done chan struct{}) {
-	s.sem <- struct{}{}
-	defer func() { <-s.sem }()
-	cmd := exec.Command(s.exe, append([]string{run.Kind, "--json"}, run.Args...)...)
-	cmd.Dir = run.WorkDir
-	cmd.Env = os.Environ()
-	if run.Agent != "" {
-		cmd.Env = append(cmd.Env, "FLOW_AGENT="+run.Agent)
-	}
-	if run.Workspace != "" {
-		cmd.Env = append(cmd.Env, "FLOW_WORKSPACE="+run.Workspace)
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	code := 0
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		code = ee.ExitCode()
-	} else if err != nil {
-		code = 1
+func (s *server) execute(run *Run, done, previous chan struct{}, request startReq, command func(*Run, startReq)) {
+	if previous != nil {
+		<-previous
 	}
 	s.mu.Lock()
-	now := time.Now().UTC()
-	run.State, run.ExitCode, run.EndedAt = "done", code, &now
-	if out := bytes.TrimSpace(stdout.Bytes()); json.Valid(out) && len(out) > 0 {
-		run.Result = out
-	}
-	run.Stderr = strings.Join(lastLines(strings.TrimSpace(stderr.String()), 20), "\n")
-	s.save(run)
-	delete(s.done, run.ID)
+	finished := *run
 	s.mu.Unlock()
+	defer func() {
+		if failure := recover(); failure != nil {
+			finished.ExitCode = 1
+			finished.Stderr = fmt.Sprintf("run panicked: %v", failure)
+		}
+		now := time.Now().UTC()
+		finished.State, finished.EndedAt, finished.Position = "done", &now, 0
+		s.finishRun(run, done, request.repository, finished)
+	}()
+	s.sem <- struct{}{}
+	defer func() { <-s.sem }()
+
+	command(&finished, request)
+}
+
+func (s *server) runCommand(finished *Run, request startReq) {
+	if request.Branch != "" {
+		owner, err := namedLandOwner(finished.Workspace, request.Branch, finished.Agent, request.person)
+		if err == nil && owner != finished.Owner {
+			err = errors.New("the queued branch's ownership changed; start a new land")
+		}
+		if err != nil {
+			finished.ExitCode, finished.Stderr = 1, err.Error()
+			return
+		}
+	}
+	args := append([]string{"--json"}, finished.Args...)
+	var stdout, stderr bytes.Buffer
+	var err error
+	if finished.Kind == "land" {
+		// Keep Host API credentials in the server process.
+		err = cmdLandIn(finished.WorkDir, finished.Workspace, finished.Agent, finished.ID, args, &stdout)
+	} else {
+		cmd := exec.Command(s.exe, append([]string{finished.Kind}, args...)...)
+		cmd.Dir = finished.WorkDir
+		cmd.Env = childenv.Flow()
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err = cmd.Run()
+	}
+	if err != nil {
+		var landExit exitError
+		var childExit *exec.ExitError
+		switch {
+		case errors.As(err, &landExit):
+			finished.ExitCode = landExit.code
+		case errors.As(err, &childExit):
+			finished.ExitCode = childExit.ExitCode()
+		default:
+			finished.ExitCode = 1
+			if stderr.Len() == 0 {
+				stderr.WriteString(err.Error())
+			}
+		}
+	}
+	if out := bytes.TrimSpace(stdout.Bytes()); json.Valid(out) {
+		finished.Result = out
+	}
+	finished.Stderr = strings.Join(lastLines(strings.TrimSpace(stderr.String()), 20), "\n")
+}
+
+func (s *server) finishRun(run *Run, done chan struct{}, repository string, finished Run) {
+	s.mu.Lock()
+	*run = finished
+	if finished.Kind == "land" {
+		queue := s.lands[repository][1:]
+		if len(queue) == 0 {
+			delete(s.lands, repository)
+		} else {
+			for i, next := range queue {
+				next.Position = i + 1
+			}
+			s.lands[repository] = queue
+		}
+	}
+	s.save(run)
+	delete(s.done, finished.ID)
 	close(done)
+	s.mu.Unlock()
 	s.announce(run)
+	if host := hostapi.FromEnv(); finished.Kind == "land" && host != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if failure := notifyLand(ctx, host, &finished); failure != "" {
+				s.mu.Lock()
+				run.ReceiptError = failure
+				s.save(run)
+				s.mu.Unlock()
+				s.announce(run)
+			}
+		}()
+	}
 }
 
 func (s *server) get(w http.ResponseWriter, r *http.Request) {
@@ -276,7 +382,8 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	out := []*Run{}
 	for _, x := range s.runs {
 		if dir == "" || x.WorkDir == dir {
-			out = append(out, x)
+			snapshot := *x
+			out = append(out, &snapshot)
 		}
 	}
 	s.mu.Unlock()

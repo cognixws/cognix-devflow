@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/internal/contract"
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 )
@@ -159,7 +160,7 @@ func queueCommand(dir, line string, timeout time.Duration) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", line)
 	cmd.Dir = dir
-	cmd.Env = os.Environ()
+	cmd.Env = childenv.Project()
 	out, err := cmd.Output()
 	if err != nil {
 		var ee *exec.ExitError
@@ -301,6 +302,10 @@ func (s *server) pageQueue(w http.ResponseWriter, r *http.Request, ws pageWorksp
 			q.Seconds = int(run.EndedAt.Sub(run.StartedAt).Seconds())
 		}
 		switch {
+		case run.State == "running" && run.Position > 1:
+			q.Is, q.Text = "running", "In queue · "+ordinal(run.Position)
+			out.Running = append(out.Running, q)
+			continue
 		case run.State == "running":
 			q.Is, q.Text = "running", "Running"
 			out.Running = append(out.Running, q)
@@ -455,11 +460,15 @@ func (s *server) pageRun(w http.ResponseWriter, r *http.Request, ws pageWorkspac
 		pageErr(w, http.StatusNotFound, "That branch is not in flight in this workspace.")
 		return
 	}
-	if req.Kind == "land" && g.Contract.Land == "" {
-		pageErr(w, http.StatusConflict, "This project lands through Merge: ask the branch's agent to land, or use its Merge card.")
-		return
+	start := startReq{WorkDir: t.Path, Kind: req.Kind, Workspace: ws.ID}
+	if req.Kind == "land" {
+		start.Branch, start.person = t.Branch, true
+		if err := prepareLand(&start); err != nil {
+			pageErr(w, http.StatusConflict, err.Error())
+			return
+		}
 	}
-	run := s.startRun(startReq{WorkDir: t.Path, Kind: req.Kind, Args: []string{}, Workspace: ws.ID})
+	run := s.startRun(start)
 	writeJSON(w, run)
 }
 

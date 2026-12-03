@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/internal/contract"
 	"github.com/cognixws/cognix-devflow/internal/gitx"
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
@@ -93,7 +94,7 @@ type gate struct {
 }
 
 func readGate(ws pageWorkspace) gate {
-	if out, err := exec.Command("git", "-C", ws.Path, "rev-parse", "--show-toplevel").Output(); err != nil || strings.TrimSpace(string(out)) == "" {
+	if gitOut(ws.Path, "rev-parse", "--show-toplevel") == "" {
 		return gate{State: "not-git"}
 	}
 	p, err := ws.host.Project(ws.ID, "")
@@ -124,7 +125,9 @@ type worktree struct {
 }
 
 func worktrees(repo string) []worktree {
-	out, err := exec.Command("git", "-C", repo, "worktree", "list", "--porcelain").Output()
+	cmd := exec.Command("git", "-C", repo, "-c", "core.fsmonitor=false", "worktree", "list", "--porcelain")
+	cmd.Env = childenv.Project()
+	out, err := cmd.Output()
 	if err != nil {
 		return nil
 	}
@@ -146,7 +149,7 @@ func worktrees(repo string) []worktree {
 
 func gitOut(dir string, args ...string) string {
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.fsmonitor=false"}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	cmd.Env = append(childenv.Project(), "GIT_OPTIONAL_LOCKS=0")
 	b, _ := cmd.Output()
 	return strings.TrimSpace(string(b))
 }
@@ -244,7 +247,7 @@ func (s *server) pageBoard(w http.ResponseWriter, r *http.Request, ws pageWorksp
 			at[r.Branch] = i
 		}
 		for i, row := range out.InFlight {
-			if k, ok := at[row.Branch]; ok && row.Land.Is != "landing" {
+			if k, ok := at[row.Branch]; ok && row.Land.Is != "landing" && row.Land.Is != "running" {
 				if q[k].State == "landing" {
 					out.InFlight[i].Land = state{Is: "landing", Text: "Landing"}
 				} else {
@@ -287,6 +290,8 @@ func (s *server) row(t worktree, mainRef string, agents []hostapi.Agent, runs []
 		case "land":
 			if row.Land.Is == "none" {
 				switch {
+				case run.State == "running" && run.Position > 1:
+					row.Land = state{Is: "running", Text: "In queue · " + ordinal(run.Position)}
 				case run.State == "running":
 					row.Land = state{Is: "landing", Text: "Landing"}
 				case run.ExitCode == 0:
@@ -364,7 +369,8 @@ func (s *server) runsByDir() map[string][]*Run {
 	defer s.mu.Unlock()
 	out := map[string][]*Run{}
 	for _, r := range s.runs {
-		out[r.WorkDir] = append(out[r.WorkDir], r)
+		snapshot := *r
+		out[r.WorkDir] = append(out[r.WorkDir], &snapshot)
 	}
 	for k := range out {
 		sort.Slice(out[k], func(i, j int) bool { return out[k][i].StartedAt.After(out[k][j].StartedAt) })
@@ -530,7 +536,8 @@ func (s *server) allRuns() []*Run {
 	defer s.mu.Unlock()
 	out := make([]*Run, 0, len(s.runs))
 	for _, r := range s.runs {
-		out = append(out, r)
+		snapshot := *r
+		out = append(out, &snapshot)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.After(out[j].StartedAt) })
 	return out
@@ -669,6 +676,7 @@ func (s *server) pageHooks(w http.ResponseWriter, r *http.Request, ws pageWorksp
 	}
 	cmd := exec.Command(s.exe, "hooks", "--json", verb)
 	cmd.Dir = ws.Path
+	cmd.Env = childenv.Project()
 	out, err := cmd.Output()
 	if err != nil {
 		pageErr(w, http.StatusBadGateway, "Git protection could not be changed here.")
