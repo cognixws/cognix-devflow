@@ -45,13 +45,20 @@ func repoRoot(dir string) (string, error) {
 }
 
 func openSession(withUncommitted bool) (*session, error) {
-	r, err := gitx.Open(".")
+	return openSessionIn(".", withUncommitted, "")
+}
+
+func openSessionIn(dir string, withUncommitted bool, target string) (*session, error) {
+	r, err := gitx.Open(dir)
 	if err != nil {
 		return nil, err
 	}
 	c, err := contract.Load(r.Root)
 	if err != nil {
 		return nil, err
+	}
+	if target != "" {
+		c.Main = target
 	}
 	s := &session{repo: r, c: c, branch: r.Branch()}
 	if s.head, err = r.Head(); err != nil {

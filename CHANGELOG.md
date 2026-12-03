@@ -1,0 +1,13 @@
+# Changelog
+
+## 0.13.0
+
+- Land the caller's checkout or a named branch owned by an agent they
+  created. The person can select a branch from the Dev flow Board.
+- Both modes share a repository queue. Waiting calls receive a position and
+  run ID. Completion messages include failure reasons and available logs.
+- Set the project landing mode to `agent`, `coordinator` or `both`.
+  Configure the project command with `landCommand`. Existing land command
+  strings continue to work.
+- Report conflicting paths before running a project land command, including
+  append-only indexes. Named branch authorization uses Host API 28.

@@ -530,7 +530,8 @@ func (s *server) allRuns() []*Run {
 	defer s.mu.Unlock()
 	out := make([]*Run, 0, len(s.runs))
 	for _, r := range s.runs {
-		out = append(out, r)
+		snapshot := *r
+		out = append(out, &snapshot)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.After(out[j].StartedAt) })
 	return out

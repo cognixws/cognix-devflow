@@ -171,19 +171,48 @@ func (c *Client) Agents(id string) ([]Agent, error) {
 	return out.Agents, err
 }
 
+// WorkStream identifies an agent on a branch in an activated workspace.
+type WorkStream struct {
+	WorkspaceID string `json:"workspaceId"`
+	Branch      string `json:"branch"`
+	AgentID     string `json:"agentId"`
+	Creator     string `json:"creator"`
+}
+
+func (c *Client) WorkStreams() ([]WorkStream, error) {
+	var out struct {
+		Streams []WorkStream `json:"streams"`
+	}
+	err := c.get("/api/ext/v1/work/streams", &out)
+	return out.Streams, err
+}
+
+func (c *Client) SendMessage(to, text string) error {
+	return c.send("/api/ext/v1/messages", map[string]string{"to": to, "text": text})
+}
+
+func (c *Client) LandReceipt(workspace, title, body string) error {
+	return c.send("/api/ext/v1/inbox", map[string]string{"workspaceId": workspace, "title": title, "body": body})
+}
+
 // Publish sends the ephemeral feed event ext.<id>.<name> (events:publish).
 func (c *Client) Publish(name string, data any) error {
-	b, _ := json.Marshal(map[string]any{"name": name, "data": data})
-	req, _ := http.NewRequest("POST", c.base+"/api/ext/v1/events", bytes.NewReader(b))
+	return c.send("/api/ext/v1/events", map[string]any{"name": name, "data": data})
+}
+
+func (c *Client) send(path string, data any) error {
+	b, _ := json.Marshal(data)
+	req, _ := http.NewRequest("POST", c.base+path, bytes.NewReader(b))
 	req.Header.Set("X-PiCode-Extension-Token", c.token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode != 200 && resp.StatusCode != 201 && resp.StatusCode != 204 {
-		return ErrStatus{resp.StatusCode, "event refused"}
+		return ErrStatus{resp.StatusCode, path + " refused"}
 	}
 	return nil
 }
