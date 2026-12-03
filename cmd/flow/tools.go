@@ -89,7 +89,7 @@ func cmdToolsExec(stdin io.Reader, stdout io.Writer) error {
 		if _, present := a["branch"]; present && branch == "" {
 			return writeTool(stdout, toolError("Name a non-empty branch or omit branch to land your own checkout."))
 		}
-		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: "land", WorkDir: dir, Agent: req.Context.Agent, Workspace: req.Context.Workspace, Branch: branch}))
+		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: "land", WorkDir: dir, Workspace: req.Context.Workspace, Branch: branch}))
 	case "wait":
 		return writeTool(stdout, waitRun(req.Context.DataDir, str("run")))
 	case "debt":

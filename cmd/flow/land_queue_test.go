@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,10 +41,14 @@ func TestLandDecisionTable(t *testing.T) {
 				}
 				err = allowLandMode(c.LandMode, row.delegated)
 				if err == nil && row.delegated {
-					_, err = landOwner([]hostapi.WorkStream{
+					var owner string
+					owner, err = landOwner([]hostapi.WorkStream{
 						{WorkspaceID: "other", Branch: "feat/x", AgentID: "elsewhere", Creator: row.caller},
 						{WorkspaceID: "w1", Branch: "feat/x", AgentID: row.owner, Creator: row.creator},
 					}, "w1", "feat/x", row.caller, row.person)
+					if err == nil && owner != row.owner {
+						t.Fatalf("owner=%q, want %q", owner, row.owner)
+					}
 				}
 				want := row.admitted && !(row.delegated && mode == "agent") && !(!row.delegated && mode == "coordinator")
 				if (err == nil) != want {
@@ -65,9 +70,16 @@ func TestLandSmokeThroughToolsAndPage(t *testing.T) {
 	t.Setenv("PICODE_EXT_TOKEN", "test")
 	dir := repo(t)
 	tmp := t.TempDir()
-	t.Setenv("SMOKE_DIRECTORY", tmp)
-	section := json.RawMessage(`{"flow":1,"land":"both","landCommand":"sh smoke-land.sh {branch}","checks":{"unit":{"run":"test ! -f broken || { echo unit is red; exit 4; }","when":["broken"]}}}`)
-	script := `set -eu
+	t.Setenv("PICODE_EXT_SENTINEL", "extension-only")
+	t.Setenv("UNRELATED_SECRET", "unrelated")
+	section := json.RawMessage(`{"flow":1,"land":"both","landCommand":"sh smoke-land.sh {branch}","checks":{"unit":{"run":"sh check-env.sh {affected} && { test ! -f broken || { echo unit is red; exit 4; }; }","affected":"sh check-env.sh","when":["broken","pass.txt"]}}}`)
+	envCheck := `if env | grep -Eq '^(PICODE_EXT_|UNRELATED_SECRET=)'; then
+  echo unexpected environment secret
+  exit 42
+fi
+`
+	script := fmt.Sprintf("SMOKE_DIRECTORY=%q\n", tmp) + `set -eu
+sh check-env.sh
 echo "$1 $(pwd)" >> "$SMOKE_DIRECTORY/order"
 case "$1" in
   feat/own)
@@ -81,8 +93,8 @@ case "$1" in
 esac
 echo "smoke landed $1"
 `
-	write(t, dir, map[string]string{".picode.json": `{"extensions":{"devflow":` + string(section) + `}}`, "smoke-land.sh": script})
-	git(t, dir, "add", ".picode.json", "smoke-land.sh")
+	write(t, dir, map[string]string{".picode.json": `{"extensions":{"devflow":` + string(section) + `}}`, "smoke-land.sh": script, "check-env.sh": envCheck})
+	git(t, dir, "add", ".picode.json", "smoke-land.sh", "check-env.sh")
 	git(t, dir, "commit", "-qm", "fake contract")
 	makeBranch := func(name, file string) string {
 		wt := filepath.Join(tmp, name)
@@ -93,6 +105,10 @@ echo "smoke landed $1"
 		return wt
 	}
 	own := makeBranch("own", "own.txt")
+	// The branch may edit its contract, but self-land uses the target command.
+	write(t, own, map[string]string{".picode.json": `{"extensions":{"devflow":{"flow":1,"landCommand":"echo branch override {branch}"}}}`})
+	git(t, own, "add", ".picode.json")
+	git(t, own, "commit", "-qm", "change branch land command")
 	red := makeBranch("red", "red.txt")
 	green := makeBranch("green", "green.txt")
 	makeBranch("gate", "broken")
@@ -112,6 +128,8 @@ echo "smoke landed $1"
 			writeJSON(w, map[string]any{"found": true, "trusted": true, "section": section})
 		case "/api/ext/v1/work/streams":
 			writeJSON(w, map[string]any{"streams": []hostapi.WorkStream{
+				{WorkspaceID: "w1", Branch: "feat/own", AgentID: "a1"},
+				{WorkspaceID: "w1", Branch: "feat/self-red", AgentID: "self"},
 				{WorkspaceID: "w1", Branch: "feat/red", AgentID: "a2", Creator: "a1"},
 				{WorkspaceID: "w1", Branch: "feat/green", AgentID: "a3", Creator: "different"},
 				{WorkspaceID: "w1", Branch: "feat/gate", AgentID: "a4", Creator: "a1"},
@@ -164,6 +182,9 @@ echo "smoke landed $1"
 			t.Fatalf("failure receipt: %+v; log=%q, err=%v", r, log, err)
 		}
 		t.Logf("run %s reports %s, log %s", runID(r), status, path)
+	}
+	if _, err := call(info, "POST", "/runs", startReq{Kind: "land", Workspace: "w1", WorkDir: green, Agent: "a1", Branch: "feat/red"}); err == nil || !strings.Contains(err.Error(), "only the creator") {
+		t.Fatalf("forged caller identity was not refused: %v", err)
 	}
 	first := toolCall(t, data, own, "land", nil)
 	if first.IsError || !strings.Contains(resultText(first), "Still running") {
@@ -231,20 +252,28 @@ echo "smoke landed $1"
 		t.Fatalf("land order and cwd: %q, want %q (%v)", order, want, err)
 	}
 	t.Logf("both modes passed in their expected working directories; person run %s passed", person.ID)
-	mu.Lock()
-	defer mu.Unlock()
 	for _, prefix := range []string{"a1Dev flow land feat/own", "a1Dev flow land feat/red", "a2Dev flow land feat/red", "a4Dev flow land feat/gate", "a5Dev flow land feat/pass", "a3Dev flow land feat/green", "Dev flow land feat/green"} {
-		found := false
-		for _, msg := range messages {
-			if strings.HasPrefix(msg, prefix) {
-				found = true
-				if strings.Contains(prefix, "feat/red") && (!strings.Contains(msg, "integration gate failed") || !strings.Contains(msg, "Log: ")) {
-					t.Fatal(msg)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			mu.Lock()
+			snapshot := append([]string(nil), messages...)
+			mu.Unlock()
+			found := false
+			for _, msg := range snapshot {
+				if strings.HasPrefix(msg, prefix) {
+					found = true
+					if strings.Contains(prefix, "feat/red") && (!strings.Contains(msg, "integration gate failed") || !strings.Contains(msg, "Log: ")) {
+						t.Fatal(msg)
+					}
 				}
 			}
-		}
-		if !found {
-			t.Errorf("missing receipt %q in %v", prefix, messages)
+			if found {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("missing receipt %q in %v", prefix, snapshot)
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	}
 }
@@ -270,4 +299,370 @@ func TestLandRefusesAppendOnlyConflict(t *testing.T) {
 		t.Fatalf("conflict check altered the worktree: %s", status)
 	}
 	t.Log(strings.TrimSpace(out))
+}
+
+func TestLandPanicAndSlowReceiptReleaseQueue(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{}, 1)
+	secondReceipt := make(chan struct{})
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ext/v1/messages" {
+			// Read the body so the server observes request cancellation.
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if strings.Contains(body["text"], "first") {
+				close(started)
+				select {
+				case <-r.Context().Done():
+				case <-release:
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+				return
+			}
+			close(secondReceipt)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer host.Close()
+	defer close(release)
+	t.Setenv("PICODE_URL", host.URL)
+	t.Setenv("PICODE_EXT_TOKEN", "test")
+
+	first := &Run{ID: "first", Kind: "land", Branch: "first", State: "running", Agent: "caller", Position: 1}
+	second := &Run{ID: "second", Kind: "land", Branch: "second", State: "running", Agent: "next", Position: 2}
+	firstDone, secondDone := make(chan struct{}), make(chan struct{})
+	s := &server{data: t.TempDir(), sem: make(chan struct{}, 1),
+		runs:  map[string]*Run{"first": first, "second": second},
+		done:  map[string]chan struct{}{"first": firstDone, "second": secondDone},
+		lands: map[string][]*Run{"repo": {first, second}},
+	}
+	req := startReq{repository: "repo"}
+	go s.execute(first, firstDone, nil, req, func(*Run, startReq) {
+		panic("crashing land")
+	})
+	awaitLand(t, started)
+	go s.execute(second, secondDone, firstDone, req, func(*Run, startReq) {})
+	awaitLand(t, secondDone)
+	awaitLand(t, secondReceipt)
+	s.mu.Lock()
+	recovered := first.ExitCode == 1 && strings.Contains(first.Stderr, "crashing land") &&
+		second.ExitCode == 0 && second.Position == 0 && len(s.lands) == 0 && len(s.done) == 0 && len(s.sem) == 0
+	s.mu.Unlock()
+	if !recovered {
+		t.Fatal("queue did not recover after the panic")
+	}
+	release <- struct{}{}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s.mu.Lock()
+		recorded := strings.Contains(first.ReceiptError, "delivery failed")
+		s.mu.Unlock()
+		if recorded {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("asynchronous receipt failure was not recorded")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func awaitLand(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for land")
+	}
+}
+
+func TestLandStartErrorAndRestart(t *testing.T) {
+	t.Setenv("PICODE_URL", "")
+	s := &server{data: t.TempDir(), exe: "/bin/true", sem: make(chan struct{}, 1), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	dir := filepath.Join(t.TempDir(), "removed")
+	snapshot := s.startRun(startReq{WorkDir: dir, Kind: "land", repository: "repo"})
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/runs/"+snapshot.ID+"?wait=5", nil)
+	req.SetPathValue("id", snapshot.ID)
+	s.get(w, req)
+	var run Run
+	if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil || run.State != "done" || run.ExitCode != 1 || !strings.Contains(run.Stderr, dir) {
+		t.Fatalf("missing command start error: %v %+v", err, run)
+	}
+	s.save(&Run{ID: "pending", State: "running", Position: 2})
+	restarted := &server{data: s.data, runs: map[string]*Run{}}
+	restarted.load()
+	if pending := restarted.runs["pending"]; pending.State != "interrupted" || pending.Position != 0 || pending.EndedAt == nil {
+		t.Fatalf("restart lost queued run: %+v", pending)
+	}
+}
+
+func TestLandOwnershipEdges(t *testing.T) {
+	dir := repo(t)
+	wt := filepath.Join(t.TempDir(), "topic")
+	git(t, dir, "worktree", "add", "-qb", "feat/topic", wt)
+	duplicate := filepath.Join(t.TempDir(), "duplicate")
+	git(t, dir, "worktree", "add", "--force", duplicate, "feat/topic")
+	if err := prepareLand(&startReq{Kind: "land", WorkDir: dir, Branch: "feat/topic", person: true}); err == nil || !strings.Contains(err.Error(), "more than one checkout") {
+		t.Fatalf("duplicate checkout: %v", err)
+	}
+	git(t, dir, "worktree", "remove", duplicate)
+
+	var archived atomic.Bool
+	receipt := make(chan struct{})
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/ext/v1/workspaces":
+			writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: dir, ExtensionOn: true}}})
+		case "/api/ext/v1/work/streams":
+			writeJSON(w, map[string]any{"streams": []hostapi.WorkStream{
+				{WorkspaceID: "w1", Branch: "feat/topic", AgentID: "owner", Creator: "creator", Archived: archived.Load()},
+			}})
+		case "/api/ext/v1/workspaces/w1/project":
+			writeJSON(w, map[string]any{"found": true, "trusted": r.URL.Query().Get("ref") == "", "section": json.RawMessage(`{"flow":1,"landCommand":"echo {branch}"}`)})
+		case "/api/ext/v1/inbox":
+			close(receipt)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer host.Close()
+	t.Setenv("PICODE_URL", host.URL)
+	t.Setenv("PICODE_EXT_TOKEN", "test")
+	if err := prepareLand(&startReq{Kind: "land", WorkDir: dir, Workspace: "w1", Branch: "feat/topic", person: true}); err == nil || !strings.Contains(err.Error(), "not trusted") {
+		t.Fatalf("untrusted target: %v", err)
+	}
+	if code, out := flow(t, wt, "land"); code != 1 || !strings.Contains(out, "requires a workspace") {
+		t.Fatalf("host land without workspace: %d %s", code, out)
+	}
+	if owner, err := landOwner([]hostapi.WorkStream{
+		{WorkspaceID: "w1", Branch: "feat/topic", AgentID: "one"},
+		{WorkspaceID: "w1", Branch: "feat/topic", AgentID: "two"},
+	}, "w1", "feat/topic", "", true); err == nil || owner != "" {
+		t.Fatalf("duplicate agents: owner=%q error=%v", owner, err)
+	}
+
+	// Admit a queued person request with the original owner, then archive
+	// that owner before this request reaches the front of the queue.
+	owner, err := namedLandOwner("w1", "feat/topic", "", true)
+	if err != nil || owner != "owner" {
+		t.Fatalf("owner before archive: %q %v", owner, err)
+	}
+	firstDone, done := make(chan struct{}), make(chan struct{})
+	run := &Run{ID: "queued", Kind: "land", Branch: "feat/topic", WorkDir: wt, Workspace: "w1", Owner: owner, Position: 2}
+	s := &server{data: t.TempDir(), exe: "/bin/true", sem: make(chan struct{}, 1),
+		done: map[string]chan struct{}{run.ID: done}, lands: map[string][]*Run{"repo": {run}}}
+	go s.execute(run, done, firstDone, startReq{repository: "repo", Branch: run.Branch, person: true}, s.runCommand)
+	archived.Store(true)
+	close(firstDone)
+	awaitLand(t, done)
+	awaitLand(t, receipt)
+	if run.ExitCode != 1 || !strings.Contains(run.Stderr, "ownership changed") {
+		t.Fatalf("queued run used stale owner: %+v", run)
+	}
+	if _, err := namedLandOwner("w1", run.Branch, "creator", false); err == nil {
+		t.Fatal("creator authorized for an archived owner")
+	}
+	if caller, err := landCaller("w1", wt); err == nil || caller != "" {
+		t.Fatalf("archived agent identified as an active caller: %q %v", caller, err)
+	}
+}
+
+func TestLandRejectsUnsafeBranchAndReportsPrimaryConflict(t *testing.T) {
+	dir := repo(t)
+	section := `{"extensions":{"devflow":{"flow":1,"landCommand":"git merge --no-edit overlap && echo {branch}"}}}`
+	write(t, dir, map[string]string{".picode.json": section, "overlap.txt": "base\n"})
+	git(t, dir, "add", ".picode.json", "overlap.txt")
+	git(t, dir, "commit", "-qm", "base")
+	git(t, dir, "switch", "-qc", "overlap")
+	write(t, dir, map[string]string{"overlap.txt": "overlap\n"})
+	git(t, dir, "commit", "-qam", "overlap")
+	git(t, dir, "switch", "-q", "main")
+	write(t, dir, map[string]string{"overlap.txt": "target\n"})
+	git(t, dir, "commit", "-qam", "target")
+	wt := filepath.Join(t.TempDir(), "topic")
+	git(t, dir, "worktree", "add", "-qb", "feat/semicolon;echo", wt)
+	if code, out := flow(t, wt, "land"); code != 1 || !strings.Contains(out, "characters unsupported") {
+		t.Fatalf("unsafe branch accepted: %d %s", code, out)
+	}
+	git(t, wt, "branch", "-m", "feat/safe")
+	if code, out := flow(t, wt, "land"); code != 1 || !strings.Contains(out, "conflicting files: overlap.txt") {
+		t.Fatalf("primary conflicts missing: %d %s", code, out)
+	}
+	if git(t, wt, "status", "--porcelain") != "" {
+		t.Fatal("branch checkout has unexpected changes")
+	}
+	if _, err := contract.Parse([]byte(`{"flow":1,"land":"old {branch}","landCommand":"new {branch}"}`)); err == nil {
+		t.Fatal("accepted a legacy land command together with landCommand")
+	}
+}
+
+func TestLandConcurrentPostsAndBoard(t *testing.T) {
+	dir := repo(t)
+	other := repo(t)
+	wt := filepath.Join(t.TempDir(), "one")
+	otherWT := filepath.Join(t.TempDir(), "two")
+	git(t, dir, "worktree", "add", "-qb", "feat/topic", wt)
+	git(t, other, "worktree", "add", "-qb", "feat/topic", otherWT)
+	workspaces := []hostapi.Workspace{
+		{ID: "w1", Path: dir, ExtensionOn: true}, {ID: "w2", Path: other, ExtensionOn: true},
+	}
+	streams := []hostapi.WorkStream{
+		{WorkspaceID: "w1", Branch: "feat/topic", AgentID: "a1"},
+		{WorkspaceID: "w2", Branch: "feat/topic", AgentID: "a2"},
+	}
+	const count = 8
+	receipts := make(chan struct{}, count+1)
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/ext/v1/workspaces":
+			writeJSON(w, map[string]any{"workspaces": workspaces})
+		case "/api/ext/v1/work/streams":
+			writeJSON(w, map[string]any{"streams": streams})
+		case "/api/ext/v1/workspaces/w1/project", "/api/ext/v1/workspaces/w2/project":
+			writeJSON(w, map[string]any{"found": true, "trusted": true, "section": json.RawMessage(`{"flow":1,"landCommand":"echo {branch}"}`)})
+		case "/api/ext/v1/agents":
+			writeJSON(w, map[string]any{"agents": []hostapi.Agent{{ID: "primary", Running: true, WorkDir: dir}}})
+		case "/api/ext/v1/messages":
+			receipts <- struct{}{}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer host.Close()
+	t.Setenv("PICODE_URL", host.URL)
+	t.Setenv("PICODE_EXT_TOKEN", "test")
+	t.Setenv("PICODE_EXT_PROXY_SECRET", "test-relay")
+	if caller, err := landCaller("w1", dir); err != nil || caller != "primary" {
+		t.Fatalf("primary checkout caller: %q %v", caller, err)
+	}
+	tmp := t.TempDir()
+	release := filepath.Join(tmp, "release")
+	exe := filepath.Join(tmp, "flow")
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$PWD" = %q ]; then
+  tries=0
+  while [ ! -f %q ]; do
+    tries=$((tries+1))
+    [ "$tries" -lt 500 ] || exit 3
+    sleep .02
+  done
+fi
+echo '{"ok":true}'
+`, wt, release)
+	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	defer os.WriteFile(release, nil, 0o600)
+	s := &server{data: tmp, exe: exe, token: "token", sem: make(chan struct{}, 2), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	post := func(workspace, path string) (*Run, error) {
+		body, _ := json.Marshal(startReq{Kind: "land", WorkDir: path, Workspace: workspace})
+		req := httptest.NewRequest("POST", "/runs", bytes.NewReader(body))
+		req.Header.Set("X-Flow-Token", s.token)
+		w := httptest.NewRecorder()
+		s.auth(s.start)(w, req)
+		if w.Code != 200 {
+			return nil, fmt.Errorf("POST /runs: HTTP %d: %s", w.Code, w.Body)
+		}
+		var run Run
+		return &run, json.Unmarshal(w.Body.Bytes(), &run)
+	}
+	readBoard := func() (boardOut, error) {
+		req := httptest.NewRequest("GET", "/page/board?workspace=w1", nil)
+		req.Header.Set("X-PiCode-Proxy-Secret", "test-relay")
+		w := httptest.NewRecorder()
+		s.page(s.pageBoard)(w, req)
+		var board boardOut
+		return board, json.Unmarshal(w.Body.Bytes(), &board)
+	}
+	positions := make(chan int, count)
+	errs := make(chan error, count)
+	var wg sync.WaitGroup
+	for i := 0; i < count; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			run, err := post("w1", wt)
+			if err != nil {
+				errs <- err
+				return
+			}
+			positions <- run.Position
+		}()
+	}
+	wg.Wait()
+	close(positions)
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	seen := map[int]bool{}
+	for pos := range positions {
+		seen[pos] = true
+	}
+	for pos := 1; pos <= count; pos++ {
+		if !seen[pos] {
+			t.Fatalf("missing position %d in %v", pos, seen)
+		}
+	}
+	board, err := readBoard()
+	if err != nil || len(board.InFlight) != 1 || !strings.HasPrefix(board.InFlight[0].Land.Text, "In queue · ") {
+		t.Fatalf("queued Board row: %+v %v", board, err)
+	}
+	independent, err := post("w2", otherWT)
+	if err != nil || independent.Position != 1 {
+		t.Fatalf("different repository joined the blocked queue: %+v %v", independent, err)
+	}
+	wait := func(id string) Run {
+		t.Helper()
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/runs/"+id+"?wait=5", nil)
+		req.SetPathValue("id", id)
+		s.get(w, req)
+		var run Run
+		if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil || run.State != "done" || run.ExitCode != 0 {
+			t.Fatalf("run did not finish: %+v %v", run, err)
+		}
+		return run
+	}
+	wait(independent.ID)
+
+	s.mu.Lock()
+	var last string
+	for _, queue := range s.lands {
+		if len(queue) == count {
+			last = queue[count-1].ID
+		}
+	}
+	s.mu.Unlock()
+	if last == "" {
+		t.Fatal("original repository was not still blocked")
+	}
+	// Hold readers across queue advancement and the final result update.
+	boardRead := make(chan struct{})
+	stopReading := make(chan struct{})
+	defer close(stopReading)
+	go func() {
+		defer close(boardRead)
+		for {
+			select {
+			case <-stopReading:
+				return
+			default:
+				if board, err := readBoard(); err == nil && len(board.InFlight) == 1 && board.InFlight[0].Land.Is == "landed" {
+					return
+				}
+			}
+		}
+	}()
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wait(last)
+	awaitLand(t, boardRead)
+	for i := 0; i < count+1; i++ {
+		awaitLand(t, receipts)
+	}
 }

@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 )
 
@@ -192,7 +193,14 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "workDir is not a folder", http.StatusBadRequest)
 		return
 	}
+	req.Agent = ""
 	if req.Kind == "land" {
+		agent, err := landCaller(req.Workspace, req.WorkDir)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		req.Agent = agent
 		if err := prepareLand(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
@@ -237,73 +245,97 @@ func (s *server) startRun(req startReq) *Run {
 	s.save(run)
 	s.mu.Unlock()
 	s.announce(run)
-	go s.execute(run, done, previous, req)
+	go s.execute(run, done, previous, req, s.runCommand)
 	return &snapshot
 }
 
-func (s *server) execute(run *Run, done, previous chan struct{}, request startReq) {
+func (s *server) execute(run *Run, done, previous chan struct{}, request startReq, command func(*Run, startReq)) {
 	if previous != nil {
 		<-previous
-	}
-	s.sem <- struct{}{}
-	cmd := exec.Command(s.exe, append([]string{run.Kind, "--json"}, run.Args...)...)
-	cmd.Dir = run.WorkDir
-	cmd.Env = append(os.Environ(), "FLOW_AGENT="+run.Agent, "FLOW_WORKSPACE="+run.Workspace, "FLOW_RUN="+run.ID)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	var err error
-	if request.Branch != "" {
-		var owner string
-		owner, err = namedLandOwner(run.Workspace, request.Branch, run.Agent, request.person)
-		if err == nil && owner != run.Owner {
-			err = errors.New("the queued branch's ownership changed; start a new land")
-		}
-	}
-	if err == nil {
-		err = cmd.Run()
-	} else {
-		stderr.WriteString(err.Error())
-	}
-	<-s.sem
-	code := 0
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		code = ee.ExitCode()
-	} else if err != nil {
-		code = 1
 	}
 	s.mu.Lock()
 	finished := *run
 	s.mu.Unlock()
-	now := time.Now().UTC()
-	finished.State, finished.ExitCode, finished.EndedAt = "done", code, &now
-	if out := bytes.TrimSpace(stdout.Bytes()); json.Valid(out) && len(out) > 0 {
+	defer func() {
+		if failure := recover(); failure != nil {
+			finished.ExitCode = 1
+			finished.Stderr = fmt.Sprintf("run panicked: %v", failure)
+		}
+		now := time.Now().UTC()
+		finished.State, finished.EndedAt, finished.Position = "done", &now, 0
+		s.finishRun(run, done, request.repository, finished)
+	}()
+	s.sem <- struct{}{}
+	defer func() { <-s.sem }()
+
+	command(&finished, request)
+}
+
+func (s *server) runCommand(finished *Run, request startReq) {
+	if request.Branch != "" {
+		owner, err := namedLandOwner(finished.Workspace, request.Branch, finished.Agent, request.person)
+		if err == nil && owner != finished.Owner {
+			err = errors.New("the queued branch's ownership changed; start a new land")
+		}
+		if err != nil {
+			finished.ExitCode, finished.Stderr = 1, err.Error()
+			return
+		}
+	}
+	cmd := exec.Command(s.exe, append([]string{finished.Kind, "--json"}, finished.Args...)...)
+	cmd.Dir = finished.WorkDir
+	cmd.Env = append(childenv.Flow(), "FLOW_AGENT="+finished.Agent, "FLOW_WORKSPACE="+finished.Workspace, "FLOW_RUN="+finished.ID)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			finished.ExitCode = ee.ExitCode()
+		} else {
+			finished.ExitCode = 1
+			if stderr.Len() == 0 {
+				stderr.WriteString(err.Error())
+			}
+		}
+	}
+	if out := bytes.TrimSpace(stdout.Bytes()); json.Valid(out) {
 		finished.Result = out
 	}
 	finished.Stderr = strings.Join(lastLines(strings.TrimSpace(stderr.String()), 20), "\n")
-	if run.Kind == "land" {
-		finished.ReceiptError = notifyLand(&finished)
-	}
+}
+
+func (s *server) finishRun(run *Run, done chan struct{}, repository string, finished Run) {
 	s.mu.Lock()
 	*run = finished
-	run.Position = 0
-	if run.Kind == "land" {
-		queue := s.lands[request.repository][1:]
+	if finished.Kind == "land" {
+		queue := s.lands[repository][1:]
 		if len(queue) == 0 {
-			delete(s.lands, request.repository)
+			delete(s.lands, repository)
 		} else {
 			for i, next := range queue {
 				next.Position = i + 1
 			}
-			s.lands[request.repository] = queue
+			s.lands[repository] = queue
 		}
 	}
 	s.save(run)
-	delete(s.done, run.ID)
-	s.mu.Unlock()
+	delete(s.done, finished.ID)
 	close(done)
+	s.mu.Unlock()
 	s.announce(run)
+	if host := hostapi.FromEnv(); finished.Kind == "land" && host != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if failure := notifyLand(ctx, host, &finished); failure != "" {
+				s.mu.Lock()
+				run.ReceiptError = failure
+				s.save(run)
+				s.mu.Unlock()
+				s.announce(run)
+			}
+		}()
+	}
 }
 
 func (s *server) get(w http.ResponseWriter, r *http.Request) {

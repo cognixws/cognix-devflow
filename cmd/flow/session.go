@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cognixws/cognix-devflow/internal/agentsmd"
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/internal/contract"
 	"github.com/cognixws/cognix-devflow/internal/gitx"
 	"github.com/cognixws/cognix-devflow/internal/goaffected"
@@ -191,6 +192,7 @@ func (s *session) expand(ch contract.Check, changed []string) (string, error) {
 	}
 	cmd := exec.Command("/bin/sh", "-c", ch.Affected)
 	cmd.Dir = s.repo.Root
+	cmd.Env = childenv.Project()
 	cmd.Stdin = strings.NewReader(strings.Join(changed, "\n") + "\n")
 	b, err := cmd.Output()
 	if err != nil {

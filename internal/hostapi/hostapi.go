@@ -6,6 +6,7 @@ package hostapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -177,6 +178,8 @@ type WorkStream struct {
 	Branch      string `json:"branch"`
 	AgentID     string `json:"agentId"`
 	Creator     string `json:"creator"`
+	Archived    bool   `json:"archived"`
+	State       string `json:"state"`
 }
 
 func (c *Client) WorkStreams() ([]WorkStream, error) {
@@ -187,22 +190,25 @@ func (c *Client) WorkStreams() ([]WorkStream, error) {
 	return out.Streams, err
 }
 
-func (c *Client) SendMessage(to, text string) error {
-	return c.send("/api/ext/v1/messages", map[string]string{"to": to, "text": text})
+func (c *Client) SendMessage(ctx context.Context, to, text string) error {
+	return c.send(ctx, "/api/ext/v1/messages", map[string]string{"to": to, "text": text})
 }
 
-func (c *Client) LandReceipt(workspace, title, body string) error {
-	return c.send("/api/ext/v1/inbox", map[string]string{"workspaceId": workspace, "title": title, "body": body})
+func (c *Client) LandReceipt(ctx context.Context, workspace, title, body string) error {
+	return c.send(ctx, "/api/ext/v1/inbox", map[string]string{"workspaceId": workspace, "title": title, "body": body})
 }
 
 // Publish sends the ephemeral feed event ext.<id>.<name> (events:publish).
 func (c *Client) Publish(name string, data any) error {
-	return c.send("/api/ext/v1/events", map[string]any{"name": name, "data": data})
+	return c.send(context.Background(), "/api/ext/v1/events", map[string]any{"name": name, "data": data})
 }
 
-func (c *Client) send(path string, data any) error {
+func (c *Client) send(ctx context.Context, path string, data any) error {
 	b, _ := json.Marshal(data)
-	req, _ := http.NewRequest("POST", c.base+path, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, "POST", c.base+path, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
 	req.Header.Set("X-PiCode-Extension-Token", c.token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)

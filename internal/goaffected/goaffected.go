@@ -12,6 +12,8 @@ import (
 	"path"
 	"sort"
 	"strings"
+
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 )
 
 // Keyword is the value of checks.<name>.affected that selects this package
@@ -47,6 +49,7 @@ func Packages(root string, changed []string) ([]string, error) {
 	}
 	cmd := exec.Command("go", "list", "-e", "-f",
 		"{{.ImportPath}} {{join .Deps \" \"}} {{join .TestImports \" \"}} {{join .XTestImports \" \"}}", "./...")
+	cmd.Env = childenv.Project()
 	cmd.Dir = root
 	var errb bytes.Buffer
 	cmd.Stderr = &errb
@@ -82,6 +85,7 @@ func Packages(root string, changed []string) ([]string, error) {
 
 func list(root, pattern string) (string, bool) {
 	cmd := exec.Command("go", "list", pattern)
+	cmd.Env = childenv.Project()
 	cmd.Dir = root
 	b, err := cmd.Output()
 	if err != nil {

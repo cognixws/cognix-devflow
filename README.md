@@ -95,7 +95,10 @@ For a long or queued land, call `wait` with the returned run ID. Agents
 receive completion messages. When the caller and the branch agent differ,
 both receive the verdict. The person receives an Inbox receipt for a land
 they started. Project command and check failures include their logs when
-available, with the failure reason and log path in the receipt.
+available, with the failure reason and log path in the receipt. Dev flow
+delivers these receipts after releasing the queue slot. An archived agent
+no longer owns a branch for named-branch landing. Project commands and
+checks receive an allowlisted environment with toolchain and Git settings.
 
 Before a project land command runs, Dev flow checks divergent branches for
 conflicts using Git 2.38 or later. It names the conflicting paths, including
@@ -156,7 +159,7 @@ Add a section to `.picode.json` at the root of your repository:
 | `noteMaxLines` | Default 25 |
 | `quarantine` | A file of test names (one per line) whose failures do not fail a check |
 | `land` | `agent` enables self land, `coordinator` enables named-branch land, and `both` enables both (default). An existing command string containing `{branch}` still means the project's command in `both` mode. |
-| `landCommand` | A one-line shell command containing `{branch}`. Self land runs it from the primary checkout. Named-branch land reads it from the trusted target contract and runs it from the named worktree. |
+| `landCommand` | A one-line shell command containing `{branch}`. Both modes use the trusted target contract. Self land runs the command from the primary checkout. Named-branch land runs it from the named worktree. |
 | `queue` | The project's own land queue, for the person: `list` prints `{"tickets":[{"ticket","branch","state","ageSeconds"}]}` in order; `move` (with `{ticket}` and `{move}`, which becomes `--front`, `--before <ticket>` or `--after <ticket>`) and `drop` (with `{ticket}`) change one ticket; `red` names a file whose presence means the target's own checks failed and the queue waits. Commands run from the main checkout |
 
 Patterns are relative to the repository root; `**` matches any number of

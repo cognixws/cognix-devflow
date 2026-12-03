@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/internal/contract"
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 )
@@ -159,7 +160,7 @@ func queueCommand(dir, line string, timeout time.Duration) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", line)
 	cmd.Dir = dir
-	cmd.Env = os.Environ()
+	cmd.Env = childenv.Project()
 	out, err := cmd.Output()
 	if err != nil {
 		var ee *exec.ExitError

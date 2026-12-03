@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/internal/contract"
 	"github.com/cognixws/cognix-devflow/internal/docsops"
 	"github.com/cognixws/cognix-devflow/internal/gitx"
@@ -146,13 +147,10 @@ func cmdLand(args []string, w io.Writer) error {
 		out.Next = err.Error()
 		return emitLand(w, *asJSON, out, 1)
 	}
-	command := s.c.Land
-	if *delegated {
-		command = tc.Land
-		if command == "" {
-			out.Next = "set landCommand in the target contract to land a named branch through Dev flow"
-			return emitLand(w, *asJSON, out, 1)
-		}
+	command := tc.Land
+	if *delegated && command == "" {
+		out.Next = "set landCommand in the target contract to land a named branch through Dev flow"
+		return emitLand(w, *asJSON, out, 1)
 	}
 	if msg, tail, logPath := gateOnTarget(s, tc, source); msg != "" {
 		out.Next, out.Tail, out.Log = msg, tail, logPath
@@ -180,6 +178,7 @@ func cmdLand(args []string, w io.Writer) error {
 	out.Log, _ = filepath.Abs(filepath.Join(s.dataDir(), "logs", s.slug(), "land-"+or(os.Getenv("FLOW_RUN"), randHex(6))+".log"))
 	cmd := exec.Command("/bin/sh", "-c", out.Command)
 	cmd.Dir = root
+	cmd.Env = childenv.Project()
 	out.Tail, err = runLandCommand(cmd, out.Log)
 	if err == nil {
 		out.OK = true
@@ -187,7 +186,7 @@ func cmdLand(args []string, w io.Writer) error {
 		return emitLand(w, *asJSON, out, 0)
 	}
 	out.Next = "project land command failed: " + err.Error()
-	if paths, _ := s.repo.Git("diff", "--name-only", "--diff-filter=U"); paths != "" {
+	if paths := gitOut(root, "diff", "--name-only", "--diff-filter=U"); paths != "" {
 		out.Next += "; conflicting files: " + strings.Join(strings.Split(strings.TrimSpace(paths), "\n"), ", ")
 	}
 	return emitLand(w, *asJSON, out, 1)
@@ -347,7 +346,10 @@ func landThroughMerge(w io.Writer, asJSON bool, out landOut) error {
 // contract yet (this branch brings it) gates on the branch's own.
 func targetContract(s *session, requireTrusted bool, ws string) (*contract.Contract, string, error) {
 	branchOwn := "this branch's contract (" + s.c.Main + " has none yet)"
-	if host := hostapi.FromEnv(); host != nil && ws != "" {
+	if host := hostapi.FromEnv(); host != nil {
+		if ws == "" {
+			return nil, "", errors.New("landing through COGNIX[WS] requires a workspace to read the trusted target contract")
+		}
 		p, err := host.Project(ws, s.c.Main)
 		switch {
 		case err != nil:
@@ -370,6 +372,9 @@ func targetContract(s *session, requireTrusted bool, ws string) (*contract.Contr
 			return nil, "", fmt.Errorf("the contract on %s does not parse: %v", s.c.Main, err)
 		}
 		return c, "the contract on " + s.c.Main, nil
+	}
+	if requireTrusted {
+		return nil, "", errors.New("named-branch land requires a trusted target contract from COGNIX[WS]")
 	}
 	b, err := s.repo.Git("show", s.mainRev+":"+contract.File)
 	if err != nil {

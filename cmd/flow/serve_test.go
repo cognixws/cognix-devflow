@@ -3,11 +3,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cognixws/cognix-devflow/internal/hostapi"
 )
 
 // TestMain lets the server's child runs reuse the test binary as the CLI.
@@ -43,6 +47,26 @@ func TestToolsThroughTheProcess(t *testing.T) {
 	write(t, dir, map[string]string{"src/a.go": "package a\n"})
 	git(t, dir, "add", "src/a.go")
 	git(t, dir, "commit", "-qm", "a")
+	receipt := make(chan struct{})
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/ext/v1/workspaces":
+			writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: dir, ExtensionOn: true}}})
+		case "/api/ext/v1/work/streams":
+			writeJSON(w, map[string]any{"streams": []hostapi.WorkStream{{WorkspaceID: "w1", Branch: "feat/tools", AgentID: "a1"}}})
+		case "/api/ext/v1/workspaces/w1/project":
+			writeJSON(w, map[string]bool{"found": true, "trusted": true})
+		case "/api/ext/v1/messages":
+			close(receipt)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer host.Close()
+	t.Setenv("PICODE_URL", host.URL)
+	t.Setenv("PICODE_EXT_TOKEN", "test")
+
 	data := t.TempDir()
 
 	// Without the process, long tools say how to run them in a shell.
@@ -84,6 +108,7 @@ func TestToolsThroughTheProcess(t *testing.T) {
 	if !l.IsError || !strings.Contains(l.Content[0].Text, "uncommitted") {
 		t.Fatalf("land with the debt file uncommitted: %+v", l)
 	}
+	awaitLand(t, receipt)
 }
 
 func TestStillRunningAnswersWithTheRun(t *testing.T) {
