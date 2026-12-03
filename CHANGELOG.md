@@ -5,6 +5,12 @@
 - Identify the land tool caller from the COGNIX[WS] executor so coordinators
   can land branches owned by agents they created from a shared checkout.
 
+### Known limits
+
+Any process running as the same OS user can forge a land request. Land
+authorization prevents mistakes between cooperating agents. It provides no
+security boundary against a hostile local process.
+
 ## 0.13.0
 
 - Land the caller's checkout or a named branch owned by an agent they

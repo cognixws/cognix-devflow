@@ -125,7 +125,7 @@ echo "smoke landed $1"
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/ext/v1/workspaces":
-			writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: dir, ExtensionOn: true}}})
+			writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: dir, ExtensionOn: true}, {ID: "off", Path: dir}}})
 		case "/api/ext/v1/workspaces/w1/project":
 			writeJSON(w, map[string]any{"found": true, "trusted": true, "section": section})
 		case "/api/ext/v1/work/streams":
@@ -197,9 +197,17 @@ echo "smoke landed $1"
 	if first.IsError || !strings.Contains(resultText(first), "Still running") {
 		t.Fatal(first)
 	}
+	retryFirst := toolCall(t, data, own, "land", nil)
+	if retryFirst.IsError || runID(retryFirst) != runID(first) {
+		t.Fatalf("running land was not deduplicated: %+v", retryFirst)
+	}
 	second := toolCall(t, data, own, "land", map[string]any{"branch": "feat/red"})
 	if second.IsError || !strings.Contains(resultText(second), "position 2") {
 		t.Fatal(second)
+	}
+	retrySecond := toolCall(t, data, own, "land", map[string]any{"branch": "feat/red"})
+	if retrySecond.IsError || runID(retrySecond) != runID(second) || !strings.Contains(resultText(retrySecond), "position 2") {
+		t.Fatalf("queued land was not deduplicated: %+v", retrySecond)
 	}
 	refuse := toolCall(t, data, own, "land", map[string]any{"branch": "feat/green"})
 	if !refuse.IsError || !strings.Contains(resultText(refuse), "only the creator") {
@@ -232,7 +240,8 @@ echo "smoke landed $1"
 		t.Fatal(refuse)
 	}
 	t.Log("non-creator refused with the queue empty")
-	forged := startReq{Kind: "land", Workspace: "w1", WorkDir: dir, Agent: "a1", Branch: "feat/pass"}
+	forged := startReq{Kind: "land", Workspace: "w1", WorkDir: dir, Agent: "a1", Branch: "feat/pass",
+		RequestID: randHex(16), ExpiresAt: time.Now().Add(landRequestTTL).UnixMilli()}
 	if _, err := call(info, "POST", "/runs", forged, ""); err == nil || !strings.Contains(err.Error(), "more than one active agent") {
 		t.Fatalf("unsigned caller bypassed ambiguous checkout: %v", err)
 	}
@@ -250,13 +259,59 @@ echo "smoke landed $1"
 	if _, err := call(info, "POST", "/runs", forged, proof); err == nil || !strings.Contains(err.Error(), "invalid land request signature") {
 		t.Fatalf("a signature survived changing the caller: %v", err)
 	}
+	sign := func(req startReq) string {
+		return hex.EncodeToString(landSignature(key, req))
+	}
+	for _, row := range []struct {
+		change             func(*startReq)
+		signedBeforeChange bool
+		want               string
+	}{
+		{func(req *startReq) { req.RequestID = randHex(16) }, true, "invalid land request signature"},
+		{func(req *startReq) { req.ExpiresAt-- }, true, "invalid land request signature"},
+		{func(req *startReq) { req.RequestID = "" }, false, "missing, expired or already used"},
+		{func(req *startReq) { req.ExpiresAt = time.Now().Add(-time.Second).UnixMilli() }, false, "missing, expired or already used"},
+		{func(req *startReq) { req.ExpiresAt = time.Now().Add(2 * landRequestTTL).UnixMilli() }, false, "missing, expired or already used"},
+	} {
+		req := forged
+		proof := sign(req)
+		row.change(&req)
+		if !row.signedBeforeChange {
+			proof = sign(req)
+		}
+		if _, err := call(info, "POST", "/runs", req, proof); err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Fatalf("nonce or expiry rejection: got %v, want %q", err, row.want)
+		}
+	}
+	for _, row := range []struct {
+		workspace, path, agent, want string
+	}{
+		{"w1", own, "another", "only the agent that owns"},
+		{"w1", dir, "a1", "only the agent that owns"},
+		{"off", own, "a1", "Dev flow is off"},
+		{"w1", repo(t), "a1", "outside the landing workspace"},
+	} {
+		req := startReq{Kind: "land", Workspace: row.workspace, WorkDir: row.path, Agent: row.agent,
+			RequestID: randHex(16), ExpiresAt: time.Now().Add(landRequestTTL).UnixMilli()}
+		if _, err := call(info, "POST", "/runs", req, sign(req)); err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Fatalf("signed self-land: got %v, want %q", err, row.want)
+		}
+	}
 	refuse = toolCallAs(t, data, dir, "another", "land", map[string]any{"branch": "feat/pass", "agent": "a1"})
 	if !refuse.IsError || !strings.Contains(resultText(refuse), "only the creator") {
 		t.Fatalf("non-creator in shared checkout was not refused: %+v", refuse)
 	}
-	passed := toolCallAs(t, data, dir, "a1", "land", map[string]any{"branch": "feat/pass"})
-	if r := wait(runID(passed)); r.IsError || !strings.Contains(resultText(r), "smoke landed feat/pass") {
+	forged.ExpiresAt = time.Now().Add(landRequestTTL).UnixMilli()
+	proof = sign(forged)
+	passed, err := call(info, "POST", "/runs", forged, proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := wait(passed.ID); r.IsError || !strings.Contains(resultText(r), "smoke landed feat/pass") {
 		t.Fatal(r)
+	}
+	if _, err := call(info, "POST", "/runs", forged, proof); err == nil || !strings.Contains(err.Error(), "already used") {
+		t.Fatalf("signed land replayed after completion: %v", err)
 	}
 	if landed, child := git(t, dir, "rev-parse", "main"), git(t, pass, "rev-parse", "HEAD"); landed != child {
 		t.Fatalf("shared-checkout coordinator did not land the child: main=%s child=%s", landed, child)
@@ -572,7 +627,7 @@ echo "$1"
 		t.Fatal(err)
 	}
 	const count = 8
-	receipts := make(chan struct{}, count+1)
+	receipts := make(chan struct{}, 2)
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/ext/v1/workspaces":
@@ -619,7 +674,7 @@ echo "$1"
 		var board boardOut
 		return board, json.Unmarshal(w.Body.Bytes(), &board)
 	}
-	positions := make(chan int, count)
+	runs := make(chan Run, count)
 	errs := make(chan error, count)
 	var wg sync.WaitGroup
 	for i := 0; i < count; i++ {
@@ -631,27 +686,27 @@ echo "$1"
 				errs <- err
 				return
 			}
-			positions <- run.Position
+			runs <- *run
 		}()
 	}
 	wg.Wait()
-	close(positions)
+	close(runs)
 	close(errs)
 	for err := range errs {
 		t.Error(err)
 	}
-	seen := map[int]bool{}
-	for pos := range positions {
-		seen[pos] = true
-	}
-	for pos := 1; pos <= count; pos++ {
-		if !seen[pos] {
-			t.Fatalf("missing position %d in %v", pos, seen)
+	var original string
+	for run := range runs {
+		if original == "" {
+			original = run.ID
+		}
+		if run.Position != 1 || run.ID != original {
+			t.Fatalf("concurrent requests did not share the first run: %+v", run)
 		}
 	}
 	board, err := readBoard()
-	if err != nil || len(board.InFlight) != 1 || !strings.HasPrefix(board.InFlight[0].Land.Text, "In queue · ") {
-		t.Fatalf("queued Board row: %+v %v", board, err)
+	if err != nil || len(board.InFlight) != 1 || board.InFlight[0].Land.Is != "landing" {
+		t.Fatalf("running Board row: %+v %v", board, err)
 	}
 	independent, err := post("w2", otherWT)
 	if err != nil || independent.Position != 1 {
@@ -674,12 +729,12 @@ echo "$1"
 	s.mu.Lock()
 	var last string
 	for _, queue := range s.lands {
-		if len(queue) == count {
-			last = queue[count-1].ID
+		if len(queue) == 1 {
+			last = queue[0].ID
 		}
 	}
 	s.mu.Unlock()
-	if last == "" {
+	if last == "" || last != original {
 		t.Fatal("original repository was not still blocked")
 	}
 	// Hold readers across queue advancement and the final result update.
@@ -704,7 +759,7 @@ echo "$1"
 	}
 	wait(last)
 	awaitLand(t, boardRead)
-	for i := 0; i < count+1; i++ {
+	for i := 0; i < 2; i++ {
 		awaitLand(t, receipts)
 	}
 }

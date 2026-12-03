@@ -29,7 +29,7 @@ func toolCall(t *testing.T, data, dir, tool string, args map[string]any) toolRes
 
 func toolCallAs(t *testing.T, data, dir, agent, tool string, args map[string]any) toolResult {
 	t.Helper()
-	req := map[string]any{"protocol": "picode-tools/1", "requestId": "r1", "capability": "flow", "tool": tool, "arguments": args,
+	req := map[string]any{"protocol": "picode-tools/1", "requestId": randHex(16), "capability": "flow", "tool": tool, "arguments": args,
 		"context": map[string]any{"agent": agent, "workspace": "w1", "workDir": dir, "dataDir": data}}
 	in, _ := json.Marshal(req)
 	old, _ := os.Getwd()

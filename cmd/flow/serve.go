@@ -54,15 +54,16 @@ type Run struct {
 var runKinds = map[string]bool{"check": true, "close": true, "land": true}
 
 type server struct {
-	data    string
-	token   string
-	landKey []byte
-	exe     string
-	sem     chan struct{}
-	mu      sync.Mutex
-	runs    map[string]*Run
-	done    map[string]chan struct{}
-	lands   map[string][]*Run
+	data         string
+	token        string
+	landKey      []byte
+	exe          string
+	sem          chan struct{}
+	mu           sync.Mutex
+	runs         map[string]*Run
+	done         map[string]chan struct{}
+	lands        map[string][]*Run
+	landRequests map[string]int64
 }
 
 // serveInfo is what tool calls read to reach the process.
@@ -75,6 +76,7 @@ type serveInfo struct {
 // The executor and serve share a private file. The HTTP access token alone
 // authenticates access to the queue, so it is kept separate from this key.
 const landKeyFile = "land-request.key"
+const landRequestTTL = 60 * time.Second
 const landSignatureHeader = "X-Flow-Land-Signature"
 
 func landSignature(key []byte, req startReq) []byte {
@@ -194,6 +196,8 @@ type startReq struct {
 	Agent          string   `json:"agent,omitempty"` // the agent that asked, for a land through the core
 	Workspace      string   `json:"workspace,omitempty"`
 	Branch         string   `json:"branch,omitempty"`
+	RequestID      string   `json:"requestId,omitempty"`
+	ExpiresAt      int64    `json:"expiresAt,omitempty"`
 	person         bool
 	repository     string
 	owner          string
@@ -218,12 +222,16 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	}
 	signature := r.Header.Get(landSignatureHeader)
 	if signature == "" {
-		req.Agent = ""
+		req.Agent, req.RequestID, req.ExpiresAt = "", "", 0
 	} else {
 		proof, err := hex.DecodeString(signature)
 		if err != nil || req.Kind != "land" || req.Agent == "" || len(s.landKey) == 0 ||
 			!hmac.Equal(proof, landSignature(s.landKey, req)) {
 			http.Error(w, "invalid land request signature", http.StatusForbidden)
+			return
+		}
+		if !s.acceptLandRequest(req) {
+			http.Error(w, "missing, expired or already used land request", http.StatusForbidden)
 			return
 		}
 	}
@@ -244,14 +252,45 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.startRun(req))
 }
 
-// startRun starts a run, or answers the same one already running in that
-// folder with the same kind and flags.
+// acceptLandRequest consumes a verified request ID for the lifetime of its proof.
+func (s *server) acceptLandRequest(req startReq) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	if req.RequestID == "" || req.ExpiresAt <= now.UnixMilli() || req.ExpiresAt > now.Add(landRequestTTL).UnixMilli() {
+		return false
+	}
+	if s.landRequests == nil {
+		s.landRequests = make(map[string]int64)
+	}
+	for id, expiry := range s.landRequests {
+		if expiry <= now.UnixMilli() {
+			delete(s.landRequests, id)
+		}
+	}
+	if _, used := s.landRequests[req.RequestID]; used {
+		return false
+	}
+	s.landRequests[req.RequestID] = now.Add(landRequestTTL).UnixMilli()
+	return true
+}
+
+// startRun starts a run or returns a snapshot of an equivalent pending run.
 func (s *server) startRun(req startReq) *Run {
 	branch := req.resolvedBranch
 	if req.Kind != "land" {
 		branch = branchOf(req.WorkDir)
 	}
 	s.mu.Lock()
+	if req.Kind == "land" {
+		for _, pending := range s.lands[req.repository] {
+			if pending.Branch == branch {
+				snapshot := *pending
+				s.mu.Unlock()
+				return &snapshot
+			}
+		}
+	}
 	for _, x := range s.runs {
 		if req.Kind != "land" && x.State == "running" && x.WorkDir == req.WorkDir && x.Kind == req.Kind && strings.Join(x.Args, " ") == strings.Join(req.Args, " ") {
 			snapshot := *x
@@ -313,6 +352,12 @@ func (s *server) runCommand(finished *Run, request startReq) {
 			err = errors.New("the queued branch's ownership changed; start a new land")
 		}
 		if err != nil {
+			finished.ExitCode, finished.Stderr = 1, err.Error()
+			return
+		}
+	}
+	if request.Branch == "" && request.RequestID != "" {
+		if err := verifySelfLandOwner(finished.Workspace, finished.Branch, finished.Agent, request.repository); err != nil {
 			finished.ExitCode, finished.Stderr = 1, err.Error()
 			return
 		}

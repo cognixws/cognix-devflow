@@ -90,7 +90,7 @@ func cmdToolsExec(stdin io.Reader, stdout io.Writer) error {
 		if _, present := a["branch"]; present && branch == "" {
 			return writeTool(stdout, toolError("Name a non-empty branch or omit branch to land your own checkout."))
 		}
-		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: "land", WorkDir: dir, Workspace: req.Context.Workspace, Agent: req.Context.Agent, Branch: branch}))
+		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: "land", WorkDir: dir, Workspace: req.Context.Workspace, Agent: req.Context.Agent, Branch: branch, RequestID: req.RequestID}))
 	case "wait":
 		return writeTool(stdout, waitRun(req.Context.DataDir, str("run")))
 	case "debt":
@@ -209,6 +209,10 @@ func submitRun(dataDir string, request startReq) toolResult {
 	}
 	var signature string
 	if request.Kind == "land" && request.Agent != "" {
+		if request.RequestID == "" {
+			return toolError("The land tool call needs a request ID.")
+		}
+		request.ExpiresAt = time.Now().Add(landRequestTTL).UnixMilli()
 		key, err := os.ReadFile(filepath.Join(dataDir, landKeyFile))
 		if err != nil || len(key) != 32 {
 			return toolError("Could not authenticate the land caller with the Dev flow background process.")

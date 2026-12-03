@@ -104,6 +104,12 @@ Before a project land command runs, Dev flow checks divergent branches for
 conflicts using Git 2.38 or later. It names the conflicting paths, including
 append-only indexes, so the branch agent can resolve them.
 
+### Known limits
+
+Any process running as the same OS user can forge a land request. Land
+authorization prevents mistakes between cooperating agents. It provides no
+security boundary against a hostile local process.
+
 ## Install
 
 ```sh
