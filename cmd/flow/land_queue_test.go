@@ -471,6 +471,8 @@ func TestLandOwnershipEdges(t *testing.T) {
 
 func TestLandRejectsUnsafeBranchAndReportsPrimaryConflict(t *testing.T) {
 	dir := repo(t)
+	git(t, dir, "config", "user.name", "Land test")
+	git(t, dir, "config", "user.email", "land@example.test")
 	section := `{"extensions":{"devflow":{"flow":1,"landCommand":"git merge --no-edit overlap && echo {branch}"}}}`
 	write(t, dir, map[string]string{".picode.json": section, "overlap.txt": "base\n"})
 	git(t, dir, "add", ".picode.json", "overlap.txt")
