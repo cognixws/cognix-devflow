@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -78,7 +79,7 @@ func TestLandSmokeThroughToolsAndPage(t *testing.T) {
   exit 42
 fi
 `
-	script := fmt.Sprintf("SMOKE_DIRECTORY=%q\n", tmp) + `set -eu
+	script := fmt.Sprintf("SMOKE_DIRECTORY=%q\nPRIMARY_CHECKOUT=%q\n", tmp, dir) + `set -eu
 sh check-env.sh
 echo "$1 $(pwd)" >> "$SMOKE_DIRECTORY/order"
 case "$1" in
@@ -90,6 +91,7 @@ case "$1" in
       sleep .02
     done ;;
   feat/red|feat/self-red) echo 'integration gate failed'; exit 7 ;;
+  feat/pass) git -C "$PRIMARY_CHECKOUT" merge --ff-only "$1" ;;
 esac
 echo "smoke landed $1"
 `
@@ -134,6 +136,11 @@ echo "smoke landed $1"
 				{WorkspaceID: "w1", Branch: "feat/green", AgentID: "a3", Creator: "different"},
 				{WorkspaceID: "w1", Branch: "feat/gate", AgentID: "a4", Creator: "a1"},
 				{WorkspaceID: "w1", Branch: "feat/pass", AgentID: "a5", Creator: "a1"},
+			}})
+		case "/api/ext/v1/agents":
+			writeJSON(w, map[string]any{"agents": []hostapi.Agent{
+				{ID: "a1", Running: true, WorkDir: dir},
+				{ID: "another", Running: true, WorkDir: dir},
 			}})
 		case "/api/ext/v1/messages", "/api/ext/v1/inbox":
 			var body map[string]string
@@ -183,7 +190,7 @@ echo "smoke landed $1"
 		}
 		t.Logf("run %s reports %s, log %s", runID(r), status, path)
 	}
-	if _, err := call(info, "POST", "/runs", startReq{Kind: "land", Workspace: "w1", WorkDir: green, Agent: "a1", Branch: "feat/red"}); err == nil || !strings.Contains(err.Error(), "only the creator") {
+	if _, err := call(info, "POST", "/runs", startReq{Kind: "land", Workspace: "w1", WorkDir: green, Agent: "a1", Branch: "feat/red"}, ""); err == nil || !strings.Contains(err.Error(), "only the creator") {
 		t.Fatalf("forged caller identity was not refused: %v", err)
 	}
 	first := toolCall(t, data, own, "land", nil)
@@ -198,7 +205,7 @@ echo "smoke landed $1"
 	if !refuse.IsError || !strings.Contains(resultText(refuse), "only the creator") {
 		t.Fatal(refuse)
 	}
-	third := toolCall(t, data, selfRed, "land", nil)
+	third := toolCallAs(t, data, selfRed, "", "land", nil)
 	if third.IsError || !strings.Contains(resultText(third), "position 3") {
 		t.Fatal(third)
 	}
@@ -225,10 +232,36 @@ echo "smoke landed $1"
 		t.Fatal(refuse)
 	}
 	t.Log("non-creator refused with the queue empty")
-	passed := toolCall(t, data, own, "land", map[string]any{"branch": "feat/pass"})
+	forged := startReq{Kind: "land", Workspace: "w1", WorkDir: dir, Agent: "a1", Branch: "feat/pass"}
+	if _, err := call(info, "POST", "/runs", forged, ""); err == nil || !strings.Contains(err.Error(), "more than one active agent") {
+		t.Fatalf("unsigned caller bypassed ambiguous checkout: %v", err)
+	}
+	tokenProof := hex.EncodeToString(landSignature([]byte(info.Token), forged))
+	if _, err := call(info, "POST", "/runs", forged, tokenProof); err == nil || !strings.Contains(err.Error(), "invalid land request signature") {
+		t.Fatalf("HTTP access token was accepted as the signing key: %v", err)
+	}
+	key, err := os.ReadFile(filepath.Join(data, landKeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := forged
+	signed.Agent = "another"
+	proof := hex.EncodeToString(landSignature(key, signed))
+	if _, err := call(info, "POST", "/runs", forged, proof); err == nil || !strings.Contains(err.Error(), "invalid land request signature") {
+		t.Fatalf("a signature survived changing the caller: %v", err)
+	}
+	refuse = toolCallAs(t, data, dir, "another", "land", map[string]any{"branch": "feat/pass", "agent": "a1"})
+	if !refuse.IsError || !strings.Contains(resultText(refuse), "only the creator") {
+		t.Fatalf("non-creator in shared checkout was not refused: %+v", refuse)
+	}
+	passed := toolCallAs(t, data, dir, "a1", "land", map[string]any{"branch": "feat/pass"})
 	if r := wait(runID(passed)); r.IsError || !strings.Contains(resultText(r), "smoke landed feat/pass") {
 		t.Fatal(r)
 	}
+	if landed, child := git(t, dir, "rev-parse", "main"), git(t, pass, "rev-parse", "HEAD"); landed != child {
+		t.Fatalf("shared-checkout coordinator did not land the child: main=%s child=%s", landed, child)
+	}
+	t.Log("shared-checkout creator landed the child's commit; non-creator and forged identities were refused")
 	checkLog(wait(runID(toolCall(t, data, own, "land", map[string]any{"branch": "feat/gate"}))), "check unit failed", "unit is red")
 
 	body, _ := json.Marshal(map[string]string{"path": green, "kind": "land"})

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.1
+
+- Identify the land tool caller from the COGNIX[WS] executor so coordinators
+  can land branches owned by agents they created from a shared checkout.
+
 ## 0.13.0
 
 - Land the caller's checkout or a named branch owned by an agent they

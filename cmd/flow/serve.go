@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -52,14 +54,15 @@ type Run struct {
 var runKinds = map[string]bool{"check": true, "close": true, "land": true}
 
 type server struct {
-	data  string
-	token string
-	exe   string
-	sem   chan struct{}
-	mu    sync.Mutex
-	runs  map[string]*Run
-	done  map[string]chan struct{}
-	lands map[string][]*Run
+	data    string
+	token   string
+	landKey []byte
+	exe     string
+	sem     chan struct{}
+	mu      sync.Mutex
+	runs    map[string]*Run
+	done    map[string]chan struct{}
+	lands   map[string][]*Run
 }
 
 // serveInfo is what tool calls read to reach the process.
@@ -67,6 +70,18 @@ type serveInfo struct {
 	Port  int    `json:"port"`
 	Token string `json:"token"`
 	PID   int    `json:"pid"`
+}
+
+// The executor and serve share a private file. The HTTP access token alone
+// authenticates access to the queue, so it is kept separate from this key.
+const landKeyFile = "land-request.key"
+const landSignatureHeader = "X-Flow-Land-Signature"
+
+func landSignature(key []byte, req startReq) []byte {
+	body, _ := json.Marshal(req)
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	return mac.Sum(nil)
 }
 
 func cmdServe(args []string, stdout io.Writer) error {
@@ -94,6 +109,14 @@ func cmdServe(args []string, stdout io.Writer) error {
 	s.token = hex.EncodeToString(tok)
 	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(*port))
 	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	s.landKey = make([]byte, 32)
+	if _, err := rand.Read(s.landKey); err != nil {
+		return err
+	}
+	if err := writeAtomic(filepath.Join(s.data, landKeyFile), s.landKey, 0o600); err != nil {
 		return err
 	}
 	info := serveInfo{Port: ln.Addr().(*net.TCPAddr).Port, Token: s.token, PID: os.Getpid()}
@@ -193,14 +216,26 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "workDir is not a folder", http.StatusBadRequest)
 		return
 	}
-	req.Agent = ""
-	if req.Kind == "land" {
-		agent, err := landCaller(req.Workspace, req.WorkDir)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusForbidden)
+	signature := r.Header.Get(landSignatureHeader)
+	if signature == "" {
+		req.Agent = ""
+	} else {
+		proof, err := hex.DecodeString(signature)
+		if err != nil || req.Kind != "land" || req.Agent == "" || len(s.landKey) == 0 ||
+			!hmac.Equal(proof, landSignature(s.landKey, req)) {
+			http.Error(w, "invalid land request signature", http.StatusForbidden)
 			return
 		}
-		req.Agent = agent
+	}
+	if req.Kind == "land" {
+		if req.Agent == "" {
+			agent, err := landCaller(req.Workspace, req.WorkDir)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
+			req.Agent = agent
+		}
 		if err := prepareLand(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
