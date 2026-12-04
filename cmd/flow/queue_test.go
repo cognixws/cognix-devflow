@@ -130,6 +130,8 @@ func TestQueuePageThroughTheRelay(t *testing.T) {
 	}
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.URL.Path == "/api/ext/v1/me":
+			writeJSON(w, map[string]any{})
 		case r.URL.Path == "/api/ext/v1/workspaces":
 			writeJSON(w, map[string]any{"workspaces": []map[string]any{{"id": "w1", "name": "W", "path": dir, "extensionOn": true}}})
 		case r.URL.Path == "/api/ext/v1/workspaces/w1/project":

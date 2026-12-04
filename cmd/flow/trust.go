@@ -1,0 +1,259 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"log"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/cognixws/cognix-devflow/internal/contract"
+	"github.com/cognixws/cognix-devflow/internal/hostapi"
+)
+
+const trustReviewTitle = "Review this project's checks"
+
+type trustRefusal struct {
+	workspace, ref, digest string
+}
+
+func newTrustError(workspace, ref string, p hostapi.Project) error {
+	if p.Error != "" {
+		return fmt.Errorf("the Dev flow contract is invalid: %s", p.Error)
+	}
+	return &trustRefusal{workspace, ref, p.Digest}
+}
+
+func (e *trustRefusal) Error() string {
+	return trustRefusalText(e.ref)
+}
+
+func trustRefusalText(ref string) string {
+	where := "in this workspace"
+	if ref != "" {
+		where = "on " + ref
+	}
+	return "the Dev flow contract " + where + " is not trusted. Review .picode.json in the workspace's Settings › Scripts"
+}
+
+func (s *server) checkWorkspaceTrust(workspace string) error {
+	host := hostapi.FromEnv()
+	if workspace == "" || host == nil {
+		return nil
+	}
+	p, err := host.Project(workspace, "")
+	if err != nil {
+		return fmt.Errorf("could not read the workspace's Dev flow contract: %w", err)
+	}
+	switch {
+	case p.Found && !p.Trusted:
+		return s.reportTrustRefusal(newTrustError(workspace, "", p))
+	case p.Trusted:
+		s.rememberTrusted(workspace, p)
+	}
+	return nil
+}
+
+func (s *server) trustDir(workspace string) string {
+	return filepath.Join(s.data, "trust", fmt.Sprintf("%x", sha256.Sum256([]byte(workspace))))
+}
+
+func (s *server) rememberTrusted(workspace string, p hostapi.Project) {
+	if s.data == "" || !p.Trusted || len(p.Section) == 0 {
+		return
+	}
+	s.trustMu.Lock()
+	defer s.trustMu.Unlock()
+	path := filepath.Join(s.trustDir(workspace), "last-trusted.json")
+	if previous, err := os.ReadFile(path); err == nil && string(previous) == string(p.Section) {
+		return
+	}
+	if err := writeAtomic(path, p.Section, 0o600); err != nil {
+		log.Printf("save trusted Dev flow contract: %v", err)
+	}
+}
+
+func (s *server) reportTrustRefusal(err error) error {
+	var refusal *trustRefusal
+	if !errors.As(err, &refusal) || refusal.digest == "" || s.data == "" {
+		return err
+	}
+	s.trustMu.Lock()
+	defer s.trustMu.Unlock()
+
+	dir := s.trustDir(refusal.workspace)
+	marker := filepath.Join(dir, fmt.Sprintf("%x.review", sha256.Sum256([]byte(refusal.digest))))
+	review := fmt.Errorf("%w. See %q in your Inbox", err, trustReviewTitle)
+	if s.unsavedReviews[marker] {
+		return review
+	}
+	if _, statErr := os.Stat(marker); statErr == nil {
+		return review
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("%w. Could not check the Inbox review record", err)
+	}
+	if mkdirErr := os.MkdirAll(dir, 0o700); mkdirErr != nil {
+		return fmt.Errorf("%w. Could not prepare the Inbox review record", err)
+	}
+
+	host := hostapi.FromEnv()
+	if host == nil {
+		return err
+	}
+	identity, _ := host.Identity()
+	link := strings.TrimRight(identity.PublicURL, "/") + "/#/workspaces/" + url.PathEscape(refusal.workspace) + "/settings?section=scripts"
+	body := "[Open workspace Settings › Scripts](" + link + ")\n\n" + trustRefusalText(reviewRef(refusal.ref)) + "."
+	oldBytes, _ := os.ReadFile(filepath.Join(dir, "last-trusted.json"))
+	old, _ := contract.Parse(oldBytes)
+	if ws, wsErr := host.Workspace(refusal.workspace); wsErr == nil {
+		if old == nil && refusal.ref == "" {
+			// The edit may be in the worktree while the committed target is
+			// still trusted. The Host API verifies that before we use it.
+			if head, headErr := host.Project(ws.ID, "HEAD"); headErr == nil && head.Trusted {
+				old, _ = contract.Parse(head.Section)
+			}
+		}
+		var current *contract.Contract
+		if refusal.ref == "" {
+			current, _ = contract.Load(ws.Path)
+		} else {
+			raw := gitOut(ws.Path, "show", refusal.ref+":"+contract.File)
+			current, _ = contract.FromProjectFile([]byte(raw))
+		}
+		body += "\n\n" + describeTrustChanges(old, current)
+	}
+
+	if postErr := host.PostInbox(context.Background(), refusal.workspace, trustReviewTitle, body); postErr != nil {
+		log.Printf("file Dev flow Inbox review: %v", postErr)
+		return fmt.Errorf("%w. Could not file %q in your Inbox", err, trustReviewTitle)
+	}
+	if saveErr := writeAtomic(marker, nil, 0o600); saveErr != nil {
+		log.Printf("save Dev flow Inbox review record: %v", saveErr)
+		if s.unsavedReviews == nil {
+			s.unsavedReviews = make(map[string]bool)
+		}
+		s.unsavedReviews[marker] = true
+	}
+	return review
+}
+
+const (
+	maxTrustChanges = 8 << 10 // Leave room for JSON escaping under the Host API's 64 KiB body limit.
+	maxTrustCommand = 512
+)
+
+var (
+	markdownPunctuation   = regexp.MustCompile(`[[:punct:]]`)
+	commandURLCredentials = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"']+@`)
+	commandBearer         = regexp.MustCompile(`(?i)(\bBearer[ \t]+)[^ \t"';|&<>]+`)
+	commandCredential     = regexp.MustCompile(
+		`(?i)(\b(?:[a-z0-9_]*(?:token|password|passwd|secret|api_?key|access_?key|private_?key|credentials?)|key)=|--(?:password|passwd|token|secret|api-key|access-key|client-secret)(?:=|[ \t]+))` +
+			`(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"';&|<>\\])+`)
+)
+
+func reviewRef(ref string) string {
+	return markdownPunctuation.ReplaceAllStringFunc(clipTrustText(ref, 256), func(p string) string { return "\\" + p })
+}
+
+func describeTrustChanges(old, current *contract.Contract) string {
+	if old == nil || current == nil {
+		return "A comparison needs both the last trusted and current Dev flow settings. Review the current commands and checks in Scripts."
+	}
+	var changes []string
+	compare := func(label, before, after string) {
+		if before != after {
+			changes = append(changes, fmt.Sprintf("%s changed from %s to %s.", label, describeCommand(before), describeCommand(after)))
+		}
+	}
+
+	compare("Land command", old.Land, current.Land)
+	compare("Full check command", old.Full, current.Full)
+	names := make([]string, 0, len(old.Checks)+len(current.Checks))
+	for name := range old.Checks {
+		names = append(names, name)
+	}
+	for name := range current.Checks {
+		if _, exists := old.Checks[name]; !exists {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		before, existed := old.Checks[name]
+		after, exists := current.Checks[name]
+		label := fmt.Sprintf("Check %q", name)
+		compare(label, before.Run, after.Run)
+		compare(label+" affected command", before.Affected, after.Affected)
+		if existed && exists {
+			before.Run, before.Affected = "", ""
+			after.Run, after.Affected = "", ""
+			if !reflect.DeepEqual(before, after) {
+				changes = append(changes, label+" also has changes to its check settings.")
+			}
+		}
+	}
+	for i := 0; i < max(len(old.Generated), len(current.Generated)); i++ {
+		var before, after string
+		if i < len(old.Generated) {
+			before = old.Generated[i].Run
+		}
+		if i < len(current.Generated) {
+			after = current.Generated[i].Run
+		}
+		compare(fmt.Sprintf("Generated files command (generated[%d].run)", i), before, after)
+	}
+	var before, after contract.Queue
+	if old.Queue != nil {
+		before = *old.Queue
+	}
+	if current.Queue != nil {
+		after = *current.Queue
+	}
+	compare("Queue list command", before.List, after.List)
+	compare("Queue move command", before.Move, after.Move)
+	compare("Queue drop command", before.Drop, after.Drop)
+
+	if len(changes) == 0 {
+		return "The commands and check settings match the last trusted settings. Review the rest of .picode.json in Scripts."
+	}
+	// Indented Markdown keeps project-controlled commands and names as text.
+	var summary strings.Builder
+	summary.WriteString("Changes since the last trusted Dev flow settings:\n")
+	for i, change := range changes {
+		const omissionSpace = 96
+		if summary.Len()+5+len(change)+omissionSpace > maxTrustChanges {
+			fmt.Fprintf(&summary, "\n\n+%d more changes. See the complete contract in Scripts.", len(changes)-i)
+			break
+		}
+		summary.WriteString("\n    " + change)
+	}
+	return summary.String()
+}
+
+func describeCommand(command string) string {
+	if command == "" {
+		return "no command"
+	}
+	command = commandURLCredentials.ReplaceAllString(command, "${1}[redacted]@")
+	command = commandBearer.ReplaceAllString(command, "${1}[redacted]")
+	command = commandCredential.ReplaceAllString(command, "${1}[redacted]")
+	return clipTrustText(fmt.Sprintf("%q", command), maxTrustCommand)
+}
+
+func clipTrustText(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return text[:limit] + "… [truncated]"
+}

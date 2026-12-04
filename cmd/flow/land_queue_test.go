@@ -43,10 +43,10 @@ func TestLandDecisionTable(t *testing.T) {
 				err = allowLandMode(c.LandMode, row.delegated)
 				if err == nil && row.delegated {
 					var owner string
-					owner, err = landOwner([]hostapi.WorkStream{
+					owner, err = landOwner(activeBranchStreams([]hostapi.WorkStream{
 						{WorkspaceID: "other", Branch: "feat/x", AgentID: "elsewhere", Creator: row.caller},
 						{WorkspaceID: "w1", Branch: "feat/x", AgentID: row.owner, Creator: row.creator},
-					}, "w1", "feat/x", row.caller, row.person)
+					}, "w1", "feat/x"), row.caller, row.person)
 					if err == nil && owner != row.owner {
 						t.Fatalf("owner=%q, want %q", owner, row.owner)
 					}
@@ -62,6 +62,33 @@ func TestLandDecisionTable(t *testing.T) {
 		if _, err := contract.Parse([]byte(`{"flow":1,"land":` + setting + `}`)); err == nil {
 			t.Errorf("accepted invalid mode %s", setting)
 		}
+	}
+}
+
+func TestSharedBranchLandOwnership(t *testing.T) {
+	for _, row := range []struct {
+		name, caller, first, second string
+		person, archived, admit     bool
+	}{
+		{name: "both created by caller", caller: "coord", first: "coord", second: "coord", admit: true},
+		{name: "mixed creators", caller: "coord", first: "coord", second: "other"},
+		{name: "person-created reviewer", caller: "coord", first: "coord"},
+		{name: "both person-created", person: true, admit: true},
+		{name: "agent-created reviewer", person: true, second: "coord"},
+		{name: "archived reviewer", caller: "coord", first: "coord", second: "other", archived: true, admit: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			streams := []hostapi.WorkStream{
+				{WorkspaceID: "w1", Branch: "topic", AgentID: "reviewer", Creator: row.second, Archived: row.archived},
+				{WorkspaceID: "w1", Branch: "topic", AgentID: "builder", Creator: row.first},
+				{WorkspaceID: "other", Branch: "topic", AgentID: "elsewhere", Creator: "foreign"},
+				{WorkspaceID: "w1", Branch: "other", AgentID: "unrelated", Creator: "foreign"},
+			}
+			owner, err := landOwner(activeBranchStreams(streams, "w1", "topic"), row.caller, row.person)
+			if (err == nil) != row.admit || (row.admit && owner != "builder") {
+				t.Fatalf("owner=%q, error=%v", owner, err)
+			}
+		})
 	}
 }
 
@@ -124,6 +151,8 @@ echo "smoke landed $1"
 	var messages []string
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/ext/v1/me":
+			writeJSON(w, hostapi.Identity{APIVersion: 29})
 		case "/api/ext/v1/workspaces":
 			writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: dir, ExtensionOn: true}, {ID: "off", Path: dir}}})
 		case "/api/ext/v1/workspaces/w1/project":
@@ -133,9 +162,11 @@ echo "smoke landed $1"
 				{WorkspaceID: "w1", Branch: "feat/own", AgentID: "a1"},
 				{WorkspaceID: "w1", Branch: "feat/self-red", AgentID: "self"},
 				{WorkspaceID: "w1", Branch: "feat/red", AgentID: "a2", Creator: "a1"},
-				{WorkspaceID: "w1", Branch: "feat/green", AgentID: "a3", Creator: "different"},
+				{WorkspaceID: "w1", Branch: "feat/green", AgentID: "a3"},
 				{WorkspaceID: "w1", Branch: "feat/gate", AgentID: "a4", Creator: "a1"},
 				{WorkspaceID: "w1", Branch: "feat/pass", AgentID: "a5", Creator: "a1"},
+				{WorkspaceID: "w1", Branch: "feat/pass", AgentID: "reviewer", Creator: "a1"},
+				{WorkspaceID: "w1", Branch: "feat/green", AgentID: "reviewer-person"},
 			}})
 		case "/api/ext/v1/agents":
 			writeJSON(w, map[string]any{"agents": []hostapi.Agent{
@@ -190,7 +221,7 @@ echo "smoke landed $1"
 		}
 		t.Logf("run %s reports %s, log %s", runID(r), status, path)
 	}
-	if _, err := call(info, "POST", "/runs", startReq{Kind: "land", Workspace: "w1", WorkDir: green, Agent: "a1", Branch: "feat/red"}, ""); err == nil || !strings.Contains(err.Error(), "only the creator") {
+	if _, err := call(info, "POST", "/runs", startReq{Kind: "land", Workspace: "w1", WorkDir: red, Agent: "a1", Branch: "feat/pass"}, ""); err == nil || !strings.Contains(err.Error(), "only the creator") {
 		t.Fatalf("forged caller identity was not refused: %v", err)
 	}
 	first := toolCall(t, data, own, "land", nil)
@@ -491,7 +522,7 @@ func TestLandOwnershipEdges(t *testing.T) {
 	git(t, dir, "worktree", "add", "-qb", "feat/topic", wt)
 	duplicate := filepath.Join(t.TempDir(), "duplicate")
 	git(t, dir, "worktree", "add", "--force", duplicate, "feat/topic")
-	if err := prepareLand(&startReq{Kind: "land", WorkDir: dir, Branch: "feat/topic", person: true}); err == nil || !strings.Contains(err.Error(), "more than one checkout") {
+	if err := (&server{}).prepareLand(&startReq{Kind: "land", WorkDir: dir, Branch: "feat/topic", person: true}); err == nil || !strings.Contains(err.Error(), "more than one checkout") {
 		t.Fatalf("duplicate checkout: %v", err)
 	}
 	git(t, dir, "worktree", "remove", duplicate)
@@ -504,7 +535,7 @@ func TestLandOwnershipEdges(t *testing.T) {
 			writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: dir, ExtensionOn: true}}})
 		case "/api/ext/v1/work/streams":
 			writeJSON(w, map[string]any{"streams": []hostapi.WorkStream{
-				{WorkspaceID: "w1", Branch: "feat/topic", AgentID: "owner", Creator: "creator", Archived: archived.Load()},
+				{WorkspaceID: "w1", Branch: "feat/topic", AgentID: "owner", Archived: archived.Load()},
 			}})
 		case "/api/ext/v1/workspaces/w1/project":
 			writeJSON(w, map[string]any{"found": true, "trusted": r.URL.Query().Get("ref") == "", "section": json.RawMessage(`{"flow":1,"landCommand":"echo {branch}"}`)})
@@ -518,17 +549,11 @@ func TestLandOwnershipEdges(t *testing.T) {
 	defer host.Close()
 	t.Setenv("PICODE_URL", host.URL)
 	t.Setenv("PICODE_EXT_TOKEN", "test")
-	if err := prepareLand(&startReq{Kind: "land", WorkDir: dir, Workspace: "w1", Branch: "feat/topic", person: true}); err == nil || !strings.Contains(err.Error(), "not trusted") {
+	if err := (&server{}).prepareLand(&startReq{Kind: "land", WorkDir: dir, Workspace: "w1", Branch: "feat/topic", person: true}); err == nil || !strings.Contains(err.Error(), "not trusted") {
 		t.Fatalf("untrusted target: %v", err)
 	}
 	if code, out := flow(t, wt, "land"); code != 1 || !strings.Contains(out, "requires a workspace") {
 		t.Fatalf("host land without workspace: %d %s", code, out)
-	}
-	if owner, err := landOwner([]hostapi.WorkStream{
-		{WorkspaceID: "w1", Branch: "feat/topic", AgentID: "one"},
-		{WorkspaceID: "w1", Branch: "feat/topic", AgentID: "two"},
-	}, "w1", "feat/topic", "", true); err == nil || owner != "" {
-		t.Fatalf("duplicate agents: owner=%q error=%v", owner, err)
 	}
 
 	// Admit a queued person request with the original owner, then archive

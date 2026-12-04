@@ -14,7 +14,7 @@ import (
 )
 
 // prepareLand resolves branch names only within the caller's repository.
-func prepareLand(req *startReq) error {
+func (s *server) prepareLand(req *startReq) error {
 	repo, err := gitx.Open(req.WorkDir)
 	if err != nil {
 		return err
@@ -51,7 +51,7 @@ func prepareLand(req *startReq) error {
 			return err
 		}
 	}
-	target, err := workspaceLandTarget(req.Workspace)
+	target, err := s.workspaceLandTarget(req.Workspace)
 	if err != nil {
 		return err
 	}
@@ -61,7 +61,7 @@ func prepareLand(req *startReq) error {
 	}
 	config, _, err := targetContract(session, named, req.Workspace)
 	if err != nil {
-		return err
+		return s.reportTrustRefusal(err)
 	}
 	if err := allowLandMode(config.LandMode, named); err != nil {
 		return err
@@ -82,7 +82,7 @@ func verifySelfLandOwner(workspace, branch, agent, repository string) error {
 	if err := landWorkspaceRepository(workspace, repository); err != nil {
 		return err
 	}
-	owner, err := namedLandOwner(workspace, branch, "", true)
+	owner, err := checkoutLandOwner(workspace, branch)
 	if err != nil {
 		return err
 	}
@@ -118,7 +118,7 @@ func landWorkspaceRepository(workspace, repository string) error {
 	return nil
 }
 
-func workspaceLandTarget(workspace string) (string, error) {
+func (s *server) workspaceLandTarget(workspace string) (string, error) {
 	host := hostapi.FromEnv()
 	if host == nil || workspace == "" {
 		return "", nil
@@ -131,8 +131,9 @@ func workspaceLandTarget(workspace string) (string, error) {
 		return "", nil
 	}
 	if !project.Trusted {
-		return "", errors.New("the workspace's Dev flow contract must be trusted before landing")
+		return "", s.reportTrustRefusal(newTrustError(workspace, "", project))
 	}
+	s.rememberTrusted(workspace, project)
 	if len(project.Section) == 0 || string(project.Section) == "null" {
 		return "", nil
 	}
@@ -178,7 +179,7 @@ func landCaller(workspace, workDir string) (string, error) {
 	if _, err := branchCheckout(repo.Root, branch); err != nil {
 		return "", err
 	}
-	caller, err := namedLandOwner(workspace, branch, "", true)
+	caller, err := checkoutLandOwner(workspace, branch)
 	if err != nil {
 		return "", err
 	}
@@ -217,30 +218,64 @@ func landCaller(workspace, workDir string) (string, error) {
 }
 
 func namedLandOwner(workspace, branch, caller string, person bool) (string, error) {
-	host := hostapi.FromEnv()
-	if host == nil {
-		return "", errors.New("branch ownership is unavailable")
-	}
-	streams, err := host.WorkStreams()
+	streams, err := branchStreams(workspace, branch)
 	if err != nil {
-		return "", fmt.Errorf("could not read branch ownership: %w", err)
+		return "", err
 	}
-	return landOwner(streams, workspace, branch, caller, person)
+	return landOwner(streams, caller, person)
 }
 
-func landOwner(streams []hostapi.WorkStream, workspace, branch, caller string, person bool) (string, error) {
-	var owner, creator string
+func checkoutLandOwner(workspace, branch string) (string, error) {
+	streams, err := branchStreams(workspace, branch)
+	if err != nil {
+		return "", err
+	}
+	var owner string
 	for _, stream := range streams {
-		if stream.WorkspaceID != workspace || stream.Branch != branch || stream.AgentID == "" || stream.Archived || stream.State == "archived" {
-			continue
-		}
 		if owner != "" && owner != stream.AgentID {
 			return "", fmt.Errorf("branch %q has more than one agent in this workspace", branch)
 		}
-		owner, creator = stream.AgentID, stream.Creator
+		owner = stream.AgentID
 	}
-	if !person && (owner == "" || caller == "" || creator != caller) {
-		return "", fmt.Errorf("only the creator of the agent that owns branch %q or the person can land it by name", branch)
+	return owner, nil
+}
+
+func branchStreams(workspace, branch string) ([]hostapi.WorkStream, error) {
+	host := hostapi.FromEnv()
+	if host == nil {
+		return nil, errors.New("branch ownership is unavailable")
+	}
+	streams, err := host.WorkStreams()
+	if err != nil {
+		return nil, fmt.Errorf("could not read branch ownership: %w", err)
+	}
+	return activeBranchStreams(streams, workspace, branch), nil
+}
+
+func activeBranchStreams(streams []hostapi.WorkStream, workspace, branch string) []hostapi.WorkStream {
+	var active []hostapi.WorkStream
+	for _, stream := range streams {
+		if stream.WorkspaceID == workspace && stream.Branch == branch && stream.AgentID != "" && !stream.Archived && stream.State != "archived" {
+			active = append(active, stream)
+		}
+	}
+	return active
+}
+
+// The host omits creator for agents the person created. Keep one stable
+// representative for the receipt and recheck every creator at execution.
+func landOwner(streams []hostapi.WorkStream, caller string, person bool) (string, error) {
+	var owner string
+	for _, stream := range streams {
+		if stream.Creator != caller {
+			return "", errors.New("only the creator of every active agent on the branch can land it by name")
+		}
+		if owner == "" || stream.AgentID < owner {
+			owner = stream.AgentID
+		}
+	}
+	if !person && (caller == "" || owner == "") {
+		return "", errors.New("only the creator of every active agent on the branch can land it by name")
 	}
 	return owner, nil
 }
@@ -267,7 +302,7 @@ func notifyLand(ctx context.Context, host *hostapi.Client, run *Run) string {
 		}
 	}
 	if run.Agent == "" {
-		if err := host.LandReceipt(ctx, run.Workspace, "Dev flow land finished", text); err != nil {
+		if err := host.PostInbox(ctx, run.Workspace, "Dev flow land finished", text); err != nil {
 			failures = append(failures, fmt.Sprintf("Inbox: %v", err))
 		}
 	}

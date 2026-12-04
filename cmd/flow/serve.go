@@ -54,16 +54,18 @@ type Run struct {
 var runKinds = map[string]bool{"check": true, "close": true, "land": true}
 
 type server struct {
-	data         string
-	token        string
-	landKey      []byte
-	exe          string
-	sem          chan struct{}
-	mu           sync.Mutex
-	runs         map[string]*Run
-	done         map[string]chan struct{}
-	lands        map[string][]*Run
-	landRequests map[string]int64
+	data           string
+	token          string
+	landKey        []byte
+	exe            string
+	sem            chan struct{}
+	mu             sync.Mutex
+	trustMu        sync.Mutex
+	unsavedReviews map[string]bool
+	runs           map[string]*Run
+	done           map[string]chan struct{}
+	lands          map[string][]*Run
+	landRequests   map[string]int64
 }
 
 // serveInfo is what tool calls read to reach the process.
@@ -235,6 +237,12 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.Kind != "land" {
+		if err := s.checkWorkspaceTrust(req.Workspace); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+	}
 	if req.Kind == "land" {
 		if req.Agent == "" {
 			agent, err := landCaller(req.Workspace, req.WorkDir)
@@ -244,7 +252,7 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 			}
 			req.Agent = agent
 		}
-		if err := prepareLand(&req); err != nil {
+		if err := s.prepareLand(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
@@ -365,9 +373,13 @@ func (s *server) runCommand(finished *Run, request startReq) {
 	args := append([]string{"--json"}, finished.Args...)
 	var stdout, stderr bytes.Buffer
 	var err error
+	if err = s.checkWorkspaceTrust(finished.Workspace); err != nil {
+		finished.ExitCode, finished.Stderr = 1, err.Error()
+		return
+	}
 	if finished.Kind == "land" {
 		// Keep Host API credentials in the server process.
-		err = cmdLandIn(finished.WorkDir, finished.Workspace, finished.Agent, finished.ID, args, &stdout)
+		err = cmdLandWithTrust(finished.WorkDir, finished.Workspace, finished.Agent, finished.ID, args, &stdout, s.reportTrustRefusal)
 	} else {
 		cmd := exec.Command(s.exe, append([]string{finished.Kind}, args...)...)
 		cmd.Dir = finished.WorkDir

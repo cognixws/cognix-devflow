@@ -2,7 +2,7 @@
   "id": "devflow",
   "formerly": ["picode-devflow"],
   "name": "Dev flow",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "apiVersion": 28,
   "publisher": "COGNIX[WS]",
   "description": "The development flow for any stack: one worktree per agent, the checks each change needs, a close that lists what is still owed, handoff notes, debts and decision records. Your project binds it to its own commands in .picode.json.",
@@ -73,14 +73,14 @@
           },
           {
             "id": "land",
-            "description": "Land your closed checkout, or name the branch of an agent you created to run its project land command in its worktree. Lands queue per repository. If still running, call wait with the returned run id.",
+            "description": "Land your closed checkout, or name a branch when you created every active agent on it to run its project land command in its worktree. Lands queue per repository. If still running, call wait with the returned run id.",
             "inputSchema": {
               "type": "object",
               "properties": {
                 "branch": {
                   "type": "string",
                   "minLength": 1,
-                  "description": "The exact local branch of an agent you created. Omit to land your checkout."
+                  "description": "The exact local branch when you created every active agent on it. Omit to land your checkout."
                 }
               },
               "additionalProperties": false

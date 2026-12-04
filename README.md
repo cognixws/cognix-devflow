@@ -9,7 +9,7 @@ The engine never calls `go`, `npm` or `pytest` on its own: your project says
 which commands are its checks and which paths make each one run. Everything
 else is the same for every repository.
 
-Status: **0.13** — the `flow` engine, the agent side (tools for the eight
+Status: **0.14** — the `flow` engine, the agent side (tools for the eight
 agent CLIs, craft skills, the background process) and the **Dev flow**
 workspace page (Board, Checks, Activity), with "Set up with an agent" for a
 repository that has no contract yet, and **git protection** per clone
@@ -27,7 +27,7 @@ each answer ends with the next step:
 | `status` | Branch, ahead/behind, uncommitted files, the checks this change needs, what is owed, the next step |
 | `check` | The checks this change needs, or `full=true`; waits up to 40 s, else returns a run id |
 | `close` | Checks (reusing passes), the project's rules, what is owed; `strict=true` before landing |
-| `land` | Land your checkout, or pass `branch` to land a branch owned by an agent you created. Both start with checks selected by the trusted target contract. |
+| `land` | Land your checkout, or pass `branch` to land a branch when you created every active agent on it. Both start with checks selected by the trusted target contract. |
 | `wait` | Keep waiting for a run that answered "still running" |
 | `debt` | Add a debt to a topic file, or mark one paid |
 | `adr` | Seed a decision record with the next free number |
@@ -64,9 +64,9 @@ elsewhere `bin/flow.sh` builds one with Go on first use.
 ### Landing
 
 Agents call `land` with no arguments for their checkout. A creator calls
-`land` with `{"branch":"feat/example"}` for the branch of an agent they
-created in the same workspace. The person selects a branch on the Dev flow
-Board. Named-branch lands require a project command. Self lands can use
+`land` with `{"branch":"feat/example"}` when they created every active agent
+on that branch in the same workspace. The person selects their own agents’
+branches or unowned branches on the Dev flow Board. Named-branch lands require a project command. Self lands can use
 COGNIX[WS] Merge when the project has no command and the workspace permits it.
 
 For example, set `"land":"coordinator"` and
@@ -82,7 +82,10 @@ digits, underscores, dots, slashes or hyphens.
 | The branch owner names their branch without being its agent's creator | Refuse | Refuse | Refuse |
 | Another agent names an owned branch | Refuse | Refuse | Refuse |
 | Agent names a branch with no owning agent | Refuse | Refuse | Refuse |
-| Person selects a branch with an owning agent | Refuse | Admit | Admit |
+| Person selects a branch with one or more agents they created | Refuse | Admit | Admit |
+| Person selects a branch with any agent created by an agent | Refuse | Refuse | Refuse |
+| Agent names a branch with multiple agents they all created | Refuse | Admit | Admit |
+| Agent names a branch with any agent someone else created | Refuse | Refuse | Refuse |
 | Person selects a branch without an owning agent | Refuse | Admit | Admit |
 
 | Admission | Repository queue | Result |
@@ -93,7 +96,8 @@ digits, underscores, dots, slashes or hyphens.
 
 For a long or queued land, call `wait` with the returned run ID. Agents
 receive completion messages. When the caller and the branch agent differ,
-both receive the verdict. The person receives an Inbox receipt for a land
+both receive the verdict. On a shared branch, Dev flow sends the branch
+receipt to the first owning agent by ID. The person receives an Inbox receipt for a land
 they started. Project command and check failures include their logs when
 available, with the failure reason and log path in the receipt. Dev flow
 delivers these receipts after releasing the queue slot. An archived agent
@@ -103,6 +107,47 @@ checks receive an allowlisted environment with toolchain and Git settings.
 Before a project land command runs, Dev flow checks divergent branches for
 conflicts using Git 2.38 or later. It names the conflicting paths, including
 append-only indexes, so the branch agent can resolve them.
+
+### Reviewing a workspace contract
+
+Open **Settings → Scripts** to review a workspace’s `.picode.json`. Dev flow
+links there from Apps after you choose a workspace. Within a workspace,
+**Set up with an agent** is also available when there’s no contract.
+
+| Project state | Action from Apps | Action inside the workspace |
+|---|---|---|
+| No Dev flow contract | Open Settings → Scripts | Set up with an agent |
+| Untrusted | Review in Settings → Scripts | Review in Settings → Scripts |
+| Invalid | Open Settings → Scripts | Open Settings → Scripts |
+
+| Workspace contract at check, close or land | Result |
+|---|---|
+| Trusted | Continue to the usual tool checks |
+| Missing | Continue to the usual contract requirements |
+| Invalid project file | Report the error |
+| Untrusted digest, first refusal | Refuse and file **Review this project's checks** in the Inbox |
+| Same workspace and digest already filed | Refuse and name the existing Inbox item |
+| New digest or different workspace | File a review for that workspace and digest |
+| Inbox write fails | Report the delivery failure and retry on the next refusal |
+
+The same review applies when a land's target contract loses trust. The Inbox
+item links to Scripts and compares executable commands when Dev flow can
+read the current file and a previously trusted version. The item masks
+common inline credentials and points to Scripts for changes beyond the
+summary’s size limit. Dedupe records survive a Dev flow restart.
+
+| Host identity and page request | Result for POST /page/run, /page/hooks and /page/queue |
+|---|---|
+| Host omits `hostApiVersion` or advertises API 29 or below | Released-host behavior |
+| API 30 or later and exactly one `X-PiCode-Person: 1` header | Handle the request |
+| API 30 or later and missing, different or repeated marker | 403 before workspace lookup or action |
+| Host identity request fails | 502 before the action |
+
+Page reads use the existing relay checks. The manifest still declares API 28.
+Core at `b650f5169` sends the person marker and omits the host API version from
+`GET /api/ext/v1/me`. The proposed core addition is
+`"hostApiVersion": extensions.APIVersion` in that response. Dev flow enforces
+the marker once the host advertises API 30 or later.
 
 ### Known limits
 

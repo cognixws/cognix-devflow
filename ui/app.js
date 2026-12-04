@@ -104,11 +104,13 @@
   function gated(d) {
     switch (d.state) {
       case "no-contract":
-        return empty("Set up the Dev flow", "This project has no checks yet. An agent reads it and proposes them; you review them before anything runs.", ws ? "Set up with an agent" : "", "setup");
+        return ws
+          ? empty("Set up the Dev flow", "This project has no checks yet. An agent reads it and proposes them; you review them before anything runs.", "Set up with an agent", "setup")
+          : empty("Set up the Dev flow", "This project has no Dev flow contract. Open the workspace’s Scripts settings to review its configuration.", "Open settings", "review");
       case "untrusted":
-        return empty("Review this project's checks", "This project's .picode.json changed since it was trusted, so the Dev flow shows nothing until you review it.", ws ? "Review" : "", "review");
+        return empty("Review this project's checks", "This project's .picode.json changed since it was trusted, so the Dev flow shows nothing until you review it.", "Review", "review");
       case "invalid":
-        return empty("The Dev flow settings need a fix", d.message || "The extensions.devflow section of .picode.json could not be read.", ws ? "Open settings" : "", "review");
+        return empty("The Dev flow settings need a fix", d.message || "The extensions.devflow section of .picode.json could not be read.", "Open settings", "review");
       case "not-git":
         return empty("This folder is not a git repository", "The Dev flow follows branches, worktrees and merges, so it needs git.", "", "");
     }
@@ -300,7 +302,10 @@
       case "q-stop-yes": change(a.dataset.ticket, "stop"); return;
       case "setup": ws?.newAgent({ prompt: SETUP_TASK, name: "Dev flow setup" }); break;
       case "agent": ws?.newAgent({}); break;
-      case "review": ws?.settings({ section: "scripts" }); break;
+      case "review":
+        if (ws) ws.settings({ section: "scripts" });
+        else if (w) links?.open(location.origin + "/#/workspaces/" + encodeURIComponent(w.id) + "/settings?section=scripts");
+        break;
       case "retry": loading = true; render(); load(); break;
       case "hooks-on": case "hooks-off": {
         const on = a.dataset.act === "hooks-on";
