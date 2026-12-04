@@ -37,6 +37,18 @@ func (s *server) page(h func(w http.ResponseWriter, r *http.Request, ws pageWork
 			pageErr(w, http.StatusServiceUnavailable, "The Dev flow is not running inside COGNIX[WS].")
 			return
 		}
+		if r.Method == http.MethodPost {
+			identity, err := host.Identity()
+			if err != nil {
+				pageErr(w, http.StatusBadGateway, "The Dev flow could not read the host's capabilities.")
+				return
+			}
+			marker := r.Header.Values("X-PiCode-Person")
+			if identity.APIVersion >= 30 && (len(marker) != 1 || marker[0] != "1") {
+				pageErr(w, http.StatusForbidden, "This action needs the person in COGNIX[WS].")
+				return
+			}
+		}
 		id := r.URL.Query().Get("workspace")
 		wk, err := host.Workspace(id)
 		if err != nil {
@@ -94,28 +106,33 @@ type gate struct {
 }
 
 func readGate(ws pageWorkspace) gate {
+	g, _ := readProjectGate(ws)
+	return g
+}
+
+func readProjectGate(ws pageWorkspace) (gate, hostapi.Project) {
 	if gitOut(ws.Path, "rev-parse", "--show-toplevel") == "" {
-		return gate{State: "not-git"}
+		return gate{State: "not-git"}, hostapi.Project{}
 	}
 	p, err := ws.host.Project(ws.ID, "")
 	if err != nil {
-		return gate{State: "invalid", Message: err.Error()}
+		return gate{State: "invalid", Message: err.Error()}, p
 	}
 	switch {
 	case !p.Found:
-		return gate{State: "no-contract"}
+		return gate{State: "no-contract"}, p
 	case p.Error != "":
-		return gate{State: "invalid", Message: p.Error}
+		return gate{State: "invalid", Message: p.Error}, p
 	case !p.Trusted:
-		return gate{State: "untrusted"}
+		return gate{State: "untrusted"}, p
 	case len(p.Section) == 0 || string(p.Section) == "null":
-		return gate{State: "no-contract"}
+		return gate{State: "no-contract"}, p
 	}
 	c, err := contract.Parse(p.Section)
 	if err != nil {
-		return gate{State: "invalid", Message: err.Error()}
+		return gate{State: "invalid", Message: err.Error()}, p
 	}
-	return gate{State: "ready", Contract: c}
+	return gate{State: "ready", Contract: c}, p
 }
 
 type worktree struct {

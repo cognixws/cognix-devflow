@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.0
+
+- Land a shared branch by name when the caller created every active agent on it.
+- Open workspace Settings → Scripts from blocked Dev flow pages launched from Apps.
+- File one Inbox review per workspace and untrusted contract digest when check, close or land is refused.
+- Require the relay person marker for page actions when the host advertises API 30 or later. The manifest remains compatible with released hosts.
+
 ## 0.13.1
 
 - Identify the land tool caller from the COGNIX[WS] executor so coordinators

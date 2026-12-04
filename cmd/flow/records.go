@@ -118,6 +118,10 @@ func cmdLand(args []string, w io.Writer) error {
 }
 
 func cmdLandIn(dir, workspace, agent, runID string, args []string, w io.Writer) error {
+	return cmdLandWithTrust(dir, workspace, agent, runID, args, w, nil)
+}
+
+func cmdLandWithTrust(dir, workspace, agent, runID string, args []string, w io.Writer, trustError func(error) error) error {
 	fs := flag.NewFlagSet("land", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "machine output")
 	delegated := fs.Bool("delegated", false, "run a named branch's land command in its worktree")
@@ -144,6 +148,9 @@ func cmdLandIn(dir, workspace, agent, runID string, args []string, w io.Writer) 
 	}
 	tc, source, err := targetContract(s, *delegated, workspace)
 	if err != nil {
+		if trustError != nil {
+			err = trustError(err)
+		}
 		out.Next = err.Error()
 		return emitLand(w, *asJSON, out, 1)
 	}
@@ -360,7 +367,7 @@ func targetContract(s *session, requireTrusted bool, ws string) (*contract.Contr
 		case err != nil:
 			return nil, "", fmt.Errorf("the contract on %s could not be read from COGNIX[WS]: %v", s.c.Main, err)
 		case p.Found && !p.Trusted:
-			return nil, "", fmt.Errorf("the Dev flow contract on %s is not trusted yet: the person reviews .picode.json in the workspace's Settings › Scripts, then land again", s.c.Main)
+			return nil, "", newTrustError(ws, s.c.Main, p)
 		case !p.Found || len(p.Section) == 0 || string(p.Section) == "null":
 			if requireTrusted || s.c.Land != "" {
 				return nil, "", fmt.Errorf("no trusted Dev flow contract on %s; landCommand requires a trusted target contract", s.c.Main)

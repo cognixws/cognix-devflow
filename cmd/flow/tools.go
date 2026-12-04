@@ -78,13 +78,13 @@ func cmdToolsExec(stdin io.Reader, stdout io.Writer) error {
 		if o := str("only"); o != "" {
 			args = append(args, "--only="+o)
 		}
-		return writeTool(stdout, viaProcess(req.Context.DataDir, "check", dir, args))
+		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: "check", WorkDir: dir, Workspace: req.Context.Workspace, Args: args}))
 	case "close":
 		var args []string
 		if boolean("strict") {
 			args = append(args, "--strict")
 		}
-		return writeTool(stdout, viaProcess(req.Context.DataDir, "close", dir, args))
+		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: "close", WorkDir: dir, Workspace: req.Context.Workspace, Args: args}))
 	case "land":
 		branch := str("branch")
 		if _, present := a["branch"]; present && branch == "" {
@@ -196,10 +196,6 @@ func call(info serveInfo, method, path string, body any, signature string) (*Run
 	}
 	var run Run
 	return &run, json.NewDecoder(resp.Body).Decode(&run)
-}
-
-func viaProcess(dataDir, kind, dir string, args []string) toolResult {
-	return submitRun(dataDir, startReq{WorkDir: dir, Kind: kind, Args: args})
 }
 
 func submitRun(dataDir string, request startReq) toolResult {

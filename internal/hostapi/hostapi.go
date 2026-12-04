@@ -127,6 +127,19 @@ func (c *Client) get(path string, out any) error {
 	return json.Unmarshal(b, out)
 }
 
+// Identity describes the host capabilities and its preferred link base.
+// Older hosts omit hostApiVersion.
+type Identity struct {
+	APIVersion int    `json:"hostApiVersion"`
+	PublicURL  string `json:"publicUrl"`
+}
+
+func (c *Client) Identity() (Identity, error) {
+	var identity Identity
+	err := c.get("/api/ext/v1/me", &identity)
+	return identity, err
+}
+
 // Workspaces lists the workspaces the process may read.
 func (c *Client) Workspaces() ([]Workspace, error) {
 	var out struct {
@@ -194,7 +207,7 @@ func (c *Client) SendMessage(ctx context.Context, to, text string) error {
 	return c.send(ctx, "/api/ext/v1/messages", map[string]string{"to": to, "text": text})
 }
 
-func (c *Client) LandReceipt(ctx context.Context, workspace, title, body string) error {
+func (c *Client) PostInbox(ctx context.Context, workspace, title, body string) error {
 	return c.send(ctx, "/api/ext/v1/inbox", map[string]string{"workspaceId": workspace, "title": title, "body": body})
 }
 

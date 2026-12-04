@@ -444,7 +444,11 @@ func (s *server) pageRun(w http.ResponseWriter, r *http.Request, ws pageWorkspac
 		pageErr(w, http.StatusBadRequest, "Name a branch's folder and check, close or land.")
 		return
 	}
-	g := readGate(ws)
+	g, project := readProjectGate(ws)
+	if g.State == "untrusted" {
+		pageErr(w, http.StatusConflict, s.reportTrustRefusal(newTrustError(ws.ID, "", project)).Error())
+		return
+	}
 	if g.State != "ready" {
 		pageErr(w, http.StatusConflict, "The Dev flow can't run in this project yet.")
 		return
@@ -460,10 +464,11 @@ func (s *server) pageRun(w http.ResponseWriter, r *http.Request, ws pageWorkspac
 		pageErr(w, http.StatusNotFound, "That branch is not in flight in this workspace.")
 		return
 	}
+	s.rememberTrusted(ws.ID, project)
 	start := startReq{WorkDir: t.Path, Kind: req.Kind, Workspace: ws.ID}
 	if req.Kind == "land" {
 		start.Branch, start.person = t.Branch, true
-		if err := prepareLand(&start); err != nil {
+		if err := s.prepareLand(&start); err != nil {
 			pageErr(w, http.StatusConflict, err.Error())
 			return
 		}
