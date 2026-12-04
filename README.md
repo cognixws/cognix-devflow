@@ -131,9 +131,10 @@ links there from Apps after you choose a workspace. Within a workspace,
 | Inbox write fails | Report the delivery failure and retry on the next refusal |
 
 The same review applies when a land's target contract loses trust. The Inbox
-item links to Scripts and summarizes changes to the land command and checks
-when Dev flow can read the current file and a previously trusted version.
-Dedupe records survive a Dev flow restart.
+item links to Scripts and compares executable commands when Dev flow can
+read the current file and a previously trusted version. The item masks
+common inline credentials and points to Scripts for changes beyond the
+summary’s size limit. Dedupe records survive a Dev flow restart.
 
 | Host identity and page request | Result for POST /page/run, /page/hooks and /page/queue |
 |---|---|

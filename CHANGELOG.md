@@ -4,7 +4,7 @@
 
 - Land a shared branch by name when the caller created every active agent on it.
 - Open workspace Settings → Scripts from blocked Dev flow pages launched from Apps.
-- File one Inbox review per workspace and untrusted contract digest when check, close or land is refused.
+- File one Inbox review per workspace and untrusted contract digest when check, close or land is refused. The review compares executable commands, masks common credential formats and keeps large diffs within the Inbox limit.
 - Require the relay person marker for page actions when the host advertises API 30 or later. The manifest remains compatible with released hosts.
 
 ## 0.13.1
