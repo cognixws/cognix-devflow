@@ -40,6 +40,7 @@ func decodeLandReceipt(read io.Reader, branch string) *landReceipt {
 	reader := bufio.NewReaderSize(read, 64*1024)
 	var result *landReceipt
 	continued := false
+	var receiptLine []byte
 	tests := make([]string, 0)
 	seen := make(map[string]bool)
 	for {
@@ -51,6 +52,19 @@ func decodeLandReceipt(read io.Reader, branch string) *landReceipt {
 				result.Tests = tests
 			}
 			return result
+		}
+		if !continued && more && strings.HasPrefix(string(line), landReceiptPrefix) {
+			receiptLine = append(receiptLine[:0], line...)
+			continued = true
+			continue
+		}
+		if len(receiptLine) != 0 {
+			receiptLine = append(receiptLine, line...)
+			if more {
+				continue
+			}
+			line, continued = receiptLine, false
+			receiptLine = nil
 		}
 		if !more && !continued {
 			text := string(line)
@@ -86,6 +100,9 @@ func (r landReceipt) valid(branch string) bool {
 
 func (r landReceipt) summary(branch string) string {
 	if r.Status == "landed" {
+		if r.Reason != "" {
+			return r.Reason
+		}
 		return fmt.Sprintf("Landed %s at %s.", branch, r.Revision)
 	}
 	text := fmt.Sprintf("Land %s for %s: %s", r.Status, branch, r.Reason)

@@ -194,11 +194,17 @@ func cmdLandWithTrust(dir, workspace, agent, runID string, args []string, w io.W
 	out.Tail, err = runLandCommand(cmd, out.Log)
 	out.Receipt = readLandReceipt(out.Log, s.branch)
 	if out.Receipt != nil {
+		tail := out.Tail
 		out.Tail = ""
 		out.OK = out.Receipt.Status == "landed"
 		out.Next = out.Receipt.summary(s.branch)
 		if out.OK && err != nil {
 			out.Next += "\nThe project command failed after landing: " + err.Error()
+			for _, line := range strings.Split(tail, "\n") {
+				if line != "" && !strings.HasPrefix(line, landReceiptPrefix) {
+					out.Next += "\n" + line
+				}
+			}
 		}
 		code := 0
 		if err != nil || !out.OK {

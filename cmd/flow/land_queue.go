@@ -307,7 +307,7 @@ func notifyLand(ctx context.Context, host *hostapi.Client, run *Run) string {
 	} else {
 		send(run.Agent)
 	}
-	if run.ExitCode != 0 && !out.OK && run.Owner != "" && run.Owner != run.Agent {
+	if run.ExitCode != 0 && run.Owner != "" && run.Owner != run.Agent {
 		agents, err := host.Agents(run.Workspace)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("could not check whether branch agent %s is running: %v", run.Owner, err))

@@ -64,6 +64,18 @@ func TestLandReceiptReadsBeyondTailAndIgnoresUnknownRecords(t *testing.T) {
 	}
 }
 
+func TestLandReceiptExceedsReadBuffer(t *testing.T) {
+	reason := strings.Repeat("conflicting-path.txt ", 5000)
+	raw, err := json.Marshal(landReceipt{Version: 1, Branch: "feat/a", Status: "conflict", Reason: reason})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := decodeLandReceipt(strings.NewReader(landReceiptPrefix+string(raw)+"\n"), "feat/a")
+	if receipt == nil || receipt.Reason != reason {
+		t.Fatal("lost the long receipt")
+	}
+}
+
 func TestLandReceiptRecoversTestsFromCloseTranscript(t *testing.T) {
 	log := "--- FAIL: TestClose (0.01s)\n✖ closes the branch (3.0ms)\nnot ok 7 - closes the branch\nnot ok 8 - pending # TODO\n"
 	log += landReceiptPrefix + `{"version":1,"branch":"feat/a","status":"failed","reason":"make close FAILED"}` + "\n"
