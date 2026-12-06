@@ -64,6 +64,14 @@ func TestLandReceiptReadsBeyondTailAndIgnoresUnknownRecords(t *testing.T) {
 	}
 }
 
+func TestLandedReceiptKeepsRevisionWithReason(t *testing.T) {
+	revision := strings.Repeat("a", 40)
+	receipt := landReceipt{Status: "landed", Revision: revision, Reason: "Already integrated."}
+	if got := receipt.summary("feat/a"); got != "Already integrated.\nIntegrated revision: "+revision {
+		t.Fatalf("wrong summary: %s", got)
+	}
+}
+
 func TestLandReceiptExceedsReadBuffer(t *testing.T) {
 	reason := strings.Repeat("conflicting-path.txt ", 5000)
 	raw, err := json.Marshal(landReceipt{Version: 1, Branch: "feat/a", Status: "conflict", Reason: reason})

@@ -101,7 +101,7 @@ func (r landReceipt) valid(branch string) bool {
 func (r landReceipt) summary(branch string) string {
 	if r.Status == "landed" {
 		if r.Reason != "" {
-			return r.Reason
+			return r.Reason + "\nIntegrated revision: " + r.Revision
 		}
 		return fmt.Sprintf("Landed %s at %s.", branch, r.Revision)
 	}
