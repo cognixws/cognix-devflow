@@ -121,7 +121,9 @@ case "$1" in
     echo 'picode-land-result: {"version":1,"branch":"feat/red","status":"failed","reason":"integration gate failed","gateLog":"/fixture/land-batch-culprit.log","tests":["TestIntegration"]}'
     exit 7 ;;
   feat/self-red) echo 'integration gate failed'; exit 7 ;;
-  feat/pass) git -C "$PRIMARY_CHECKOUT" merge --ff-only "$1" ;;
+  feat/pass)
+    git -C "$PRIMARY_CHECKOUT" merge --ff-only "$1"
+    printf 'picode-land-result: {"version":1,"branch":"feat/pass","status":"landed","revision":"%s"}\n' "$(git -C "$PRIMARY_CHECKOUT" rev-parse HEAD)" ;;
 esac
 echo "smoke landed $1"
 `
@@ -343,7 +345,7 @@ echo "smoke landed $1"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := wait(passed.ID); r.IsError || !strings.Contains(resultText(r), "smoke landed feat/pass") {
+	if r := wait(passed.ID); r.IsError || !strings.Contains(resultText(r), "Landed feat/pass at "+git(t, pass, "rev-parse", "HEAD")) {
 		t.Fatal(r)
 	}
 	if _, err := call(info, "POST", "/runs", forged, proof); err == nil || !strings.Contains(err.Error(), "already used") {

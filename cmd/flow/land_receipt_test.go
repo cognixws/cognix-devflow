@@ -64,6 +64,15 @@ func TestLandReceiptReadsBeyondTailAndIgnoresUnknownRecords(t *testing.T) {
 	}
 }
 
+func TestLandReceiptRecoversTestsFromCloseTranscript(t *testing.T) {
+	log := "--- FAIL: TestClose (0.01s)\n✖ closes the branch (3.0ms)\nnot ok 7 - closes the branch\nnot ok 8 - pending # TODO\n"
+	log += landReceiptPrefix + `{"version":1,"branch":"feat/a","status":"failed","reason":"make close FAILED"}` + "\n"
+	record := decodeLandReceipt(strings.NewReader(log), "feat/a")
+	if record == nil || !reflect.DeepEqual(record.Tests, []string{"TestClose", "closes the branch"}) {
+		t.Fatalf("wrong close receipt: %+v", record)
+	}
+}
+
 func TestLandReceiptDecisionTable(t *testing.T) {
 	for _, status := range []string{"landed", "failed", "conflict", "timeout", "cancelled"} {
 		for _, requesterLive := range []bool{false, true} {

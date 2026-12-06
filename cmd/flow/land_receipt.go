@@ -13,6 +13,7 @@ import (
 const landReceiptPrefix = "picode-land-result: "
 
 var landRevision = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
+var transcriptFailure = regexp.MustCompile(`^(?:\s*--- FAIL: (\S+)(?: \(\S+\))?|\s*(?:not ok \d+ - |✖ )(.+?)(?: \(\d+(?:\.\d+)?ms\))?|test (\S+) \.\.\. FAILED)$`)
 
 type landReceipt struct {
 	Version  int      `json:"version"`
@@ -39,16 +40,30 @@ func decodeLandReceipt(read io.Reader, branch string) *landReceipt {
 	reader := bufio.NewReaderSize(read, 64*1024)
 	var result *landReceipt
 	continued := false
+	tests := make([]string, 0)
+	seen := make(map[string]bool)
 	for {
 		line, more, err := reader.ReadLine()
 		if err != nil {
+			// The branch close streams directly to this transcript, so
+			// there is no separate gate log for the producer to inspect.
+			if result != nil && result.Status == "failed" && result.GateLog == "" && len(result.Tests) == 0 {
+				result.Tests = tests
+			}
 			return result
 		}
 		if !more && !continued {
-			if data, ok := strings.CutPrefix(string(line), landReceiptPrefix); ok {
+			text := string(line)
+			if data, ok := strings.CutPrefix(text, landReceiptPrefix); ok {
 				var receipt landReceipt
 				if json.Unmarshal([]byte(data), &receipt) == nil && receipt.valid(branch) {
 					result = &receipt
+				}
+			} else if match := transcriptFailure.FindStringSubmatch(text); match != nil {
+				name := strings.TrimSpace(strings.Join(match[1:], ""))
+				if !seen[name] && !strings.Contains(name, " # TODO") && !strings.Contains(name, " # SKIP") {
+					tests = append(tests, name)
+					seen[name] = true
 				}
 			}
 		}
