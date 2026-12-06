@@ -219,7 +219,7 @@ func submitRun(dataDir string, request startReq) toolResult {
 	if err != nil {
 		return toolError(err.Error())
 	}
-	if run.Position > 1 {
+	if request.Kind == "land" {
 		return runResult(run)
 	}
 	run, err = call(info, "GET", "/runs/"+run.ID+"?wait="+strconv.Itoa(toolWait), nil, "")
@@ -247,7 +247,7 @@ func waitRun(dataDir, id string) toolResult {
 // runResult renders a run the way the CLI would print it.
 func runResult(run *Run) toolResult {
 	if run.State == "running" {
-		if run.Position > 1 {
+		if run.Kind == "land" && run.Position > 0 {
 			return toolResult{
 				Content:           []toolContent{{Type: "text", Text: fmt.Sprintf("Still running: land is queued at position %d (run %s). Call wait with run %q.", run.Position, run.ID, run.ID)}},
 				StructuredContent: map[string]any{"run": run.ID, "state": run.State, "position": run.Position},

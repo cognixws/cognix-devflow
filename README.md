@@ -90,19 +90,27 @@ digits, underscores, dots, slashes or hyphens.
 
 | Admission | Repository queue | Result |
 |---|---|---|
-| Admit | Empty | Start the run |
+| Admit | Empty | Start the run and return position 1 and the run ID |
 | Admit | Busy | Join the same FIFO queue for both modes and return position and run ID |
 | Refuse | Empty or busy | Return the refusal before creating a run |
 
-For a long or queued land, call `wait` with the returned run ID. Agents
-receive completion messages. When the caller and the branch agent differ,
-both receive the verdict. On a shared branch, Dev flow sends the branch
-receipt to the first owning agent by ID. The person receives an Inbox receipt for a land
-they started. Project command and check failures include their logs when
-available, with the failure reason and log path in the receipt. Dev flow
-delivers these receipts after releasing the queue slot. An archived agent
-no longer owns a branch for named-branch landing. Project commands and
-checks receive an allowlisted environment with toolchain and Git settings.
+Every admitted land call returns immediately with its run ID and position.
+Use `wait` to read the result. The requester gets a completion message,
+or an Inbox receipt when the person starts the run. On failure a separate
+message goes to the branch's live agent when it differs from the requester.
+Dev flow delivers these receipts after releasing the queue slot. An
+archived agent no longer owns a branch for named-branch landing. Project
+commands and checks receive an allowlisted environment with toolchain and
+Git settings.
+
+The repository's land command may report structured evidence on a line
+starting with `picode-land-result: ` followed by a version 1 JSON object:
+`branch`, `status` (landed, failed, conflict, timeout or cancelled),
+`revision` (the full promoted hash if available), `reason` on failure,
+and optional `gateLog` and `tests`. The full command transcript remains
+the run log. Commands without a matching version 1 record keep the
+text and log behavior from 0.14.0. Older Dev flow versions keep their
+text result and may wait on the first queue position.
 
 Before a project land command runs, Dev flow checks divergent branches for
 conflicts using Git 2.38 or later. It names the conflicting paths, including

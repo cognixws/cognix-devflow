@@ -110,6 +110,11 @@ func TestToolsThroughTheProcess(t *testing.T) {
 		t.Fatalf("guide: %+v", g)
 	}
 	l := toolCall(t, data, dir, "land", map[string]any{})
+	id, _ := l.StructuredContent["run"].(string)
+	if l.IsError || id == "" || l.StructuredContent["position"] != float64(1) {
+		t.Fatalf("land admission: %+v", l)
+	}
+	l = toolCall(t, data, dir, "wait", map[string]any{"run": id})
 	if !l.IsError || !strings.Contains(l.Content[0].Text, "uncommitted") {
 		t.Fatalf("land with the debt file uncommitted: %+v", l)
 	}
