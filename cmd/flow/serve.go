@@ -429,7 +429,9 @@ func (s *server) finishRun(run *Run, done chan struct{}, repository string, fini
 	s.announce(run)
 	if host := hostapi.FromEnv(); finished.Kind == "land" && host != nil {
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			// Requester, live-owner lookup, then owner each have the host's
+			// network timeout. A slow requester cannot exhaust the whole budget.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if failure := notifyLand(ctx, host, &finished); failure != "" {
 				s.mu.Lock()
