@@ -102,12 +102,13 @@ func cmdGuide(args []string, w io.Writer) error {
 }
 
 type landOut struct {
-	OK      bool   `json:"ok"`
-	Branch  string `json:"branch"`
-	Command string `json:"command,omitempty"`
-	Tail    string `json:"tail,omitempty"`
-	Log     string `json:"log,omitempty"`
-	Next    string `json:"next"`
+	OK      bool         `json:"ok"`
+	Branch  string       `json:"branch"`
+	Command string       `json:"command,omitempty"`
+	Tail    string       `json:"tail,omitempty"`
+	Log     string       `json:"log,omitempty"`
+	Next    string       `json:"next"`
+	Receipt *landReceipt `json:"receipt,omitempty"`
 }
 
 var shellBranch = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
@@ -191,6 +192,26 @@ func cmdLandWithTrust(dir, workspace, agent, runID string, args []string, w io.W
 	cmd.Dir = root
 	cmd.Env = childenv.Project()
 	out.Tail, err = runLandCommand(cmd, out.Log)
+	out.Receipt = readLandReceipt(out.Log, s.branch)
+	if out.Receipt != nil {
+		tail := out.Tail
+		out.Tail = ""
+		out.OK = out.Receipt.Status == "landed"
+		out.Next = out.Receipt.summary(s.branch)
+		if out.OK && err != nil {
+			out.Next += "\nThe project command failed after landing: " + err.Error()
+			for _, line := range strings.Split(tail, "\n") {
+				if line != "" && !strings.HasPrefix(line, landReceiptPrefix) {
+					out.Next += "\n" + line
+				}
+			}
+		}
+		code := 0
+		if err != nil || !out.OK {
+			code = 1
+		}
+		return emitLand(w, *asJSON, out, code)
+	}
 	if err == nil {
 		out.OK = true
 		out.Next = "landed: " + s.branch + " is on " + s.c.Main

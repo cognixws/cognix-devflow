@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -281,29 +282,41 @@ func landOwner(streams []hostapi.WorkStream, caller string, person bool) (string
 }
 
 func notifyLand(ctx context.Context, host *hostapi.Client, run *Run) string {
+	var out landOut
+	_ = json.Unmarshal(run.Result, &out)
 	text := fmt.Sprintf("Dev flow land %s (run %s)", run.Branch, run.ID)
-	if result := runResult(run); len(result.Content) > 0 {
+	if out.Receipt != nil {
+		text += "\nRun log: " + out.Log + "\n" + out.Next
+	} else if result := runResult(run); len(result.Content) > 0 {
 		text += "\n" + result.Content[0].Text
 	}
-	// Keep the verdict and log reference first. The Messages door bounds text.
+	// Keep the run's log reference within the Messages door's text bound.
 	if len([]rune(text)) > 1800 {
 		text = string([]rune(text)[:1800]) + "\nSee the run log for the rest."
 	}
 	var failures []string
-	for _, agent := range []string{run.Agent, run.Owner} {
-		if agent == "" {
-			continue
-		}
+	send := func(agent string) {
 		if err := host.SendMessage(ctx, agent, text); err != nil {
 			failures = append(failures, fmt.Sprintf("agent %s: %v", agent, err))
-		}
-		if run.Agent == run.Owner {
-			break
 		}
 	}
 	if run.Agent == "" {
 		if err := host.PostInbox(ctx, run.Workspace, "Dev flow land finished", text); err != nil {
 			failures = append(failures, fmt.Sprintf("Inbox: %v", err))
+		}
+	} else {
+		send(run.Agent)
+	}
+	if run.ExitCode != 0 && run.Owner != "" && run.Owner != run.Agent {
+		agents, err := host.Agents(run.Workspace)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("could not check whether branch agent %s is running: %v", run.Owner, err))
+		}
+		for _, agent := range agents {
+			if agent.ID == run.Owner && agent.Running && agent.State != "archived" {
+				send(run.Owner)
+				break
+			}
 		}
 	}
 	if len(failures) == 0 {

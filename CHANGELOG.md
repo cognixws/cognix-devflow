@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.0
+
+- Return the run ID and queue position as soon as Dev flow admits a land request.
+- Deliver completion receipts with the validated revision on success and available checks, reasons, and log evidence on failure.
+- Publish structured land results on hosts that support them and retain text and log reporting on older hosts.
+
 ## 0.14.0
 
 - Land a shared branch by name when the caller created every active agent on it.

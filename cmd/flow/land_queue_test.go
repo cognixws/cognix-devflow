@@ -117,8 +117,15 @@ case "$1" in
       [ "$tries" -lt 500 ] || exit 99
       sleep .02
     done ;;
-  feat/red|feat/self-red) echo 'integration gate failed'; exit 7 ;;
-  feat/pass) git -C "$PRIMARY_CHECKOUT" merge --ff-only "$1" ;;
+  feat/red)
+    echo 'picode-land-result: {"version":1,"branch":"feat/red","status":"failed","reason":"integration gate failed","gateLog":"/fixture/land-batch-culprit.log","tests":["TestIntegration"]}'
+    exit 7 ;;
+  feat/self-red) echo 'integration gate failed'; exit 7 ;;
+  feat/pass)
+    git -C "$PRIMARY_CHECKOUT" merge --ff-only "$1"
+    printf 'picode-land-result: {"version":1,"branch":"feat/pass","status":"landed","revision":"%s"}\n' "$(git -C "$PRIMARY_CHECKOUT" rev-parse HEAD)"
+    echo 'fatal: fixture push refused by remote' >&2
+    exit 1 ;;
 esac
 echo "smoke landed $1"
 `
@@ -172,6 +179,9 @@ echo "smoke landed $1"
 			writeJSON(w, map[string]any{"agents": []hostapi.Agent{
 				{ID: "a1", Running: true, WorkDir: dir},
 				{ID: "another", Running: true, WorkDir: dir},
+				{ID: "a2", Running: true, WorkDir: red},
+				{ID: "a4", Running: true},
+				{ID: "a5", Running: true},
 			}})
 		case "/api/ext/v1/messages", "/api/ext/v1/inbox":
 			var body map[string]string
@@ -264,7 +274,7 @@ echo "smoke landed $1"
 	if r := wait(runID(first)); r.IsError || !strings.Contains(resultText(r), "smoke landed feat/own") {
 		t.Fatal(r)
 	}
-	checkLog(wait(runID(second)), "exit status 7", "integration gate failed")
+	checkLog(wait(runID(second)), "TestIntegration", "integration gate failed")
 	checkLog(wait(runID(third)), "exit status 7", "integration gate failed")
 	refuse = toolCall(t, data, own, "land", map[string]any{"branch": "feat/green"})
 	if !refuse.IsError || !strings.Contains(resultText(refuse), "only the creator") || refuse.StructuredContent["run"] != nil {
@@ -338,7 +348,7 @@ echo "smoke landed $1"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := wait(passed.ID); r.IsError || !strings.Contains(resultText(r), "smoke landed feat/pass") {
+	if r := wait(passed.ID); !r.IsError || !strings.Contains(resultText(r), "Landed feat/pass at "+git(t, pass, "rev-parse", "HEAD")) || !strings.Contains(resultText(r), "fixture push refused") {
 		t.Fatal(r)
 	}
 	if _, err := call(info, "POST", "/runs", forged, proof); err == nil || !strings.Contains(err.Error(), "already used") {
@@ -371,7 +381,7 @@ echo "smoke landed $1"
 		t.Fatalf("land order and cwd: %q, want %q (%v)", order, want, err)
 	}
 	t.Logf("both modes passed in their expected working directories; person run %s passed", person.ID)
-	for _, prefix := range []string{"a1Dev flow land feat/own", "a1Dev flow land feat/red", "a2Dev flow land feat/red", "a4Dev flow land feat/gate", "a5Dev flow land feat/pass", "a3Dev flow land feat/green", "Dev flow land feat/green"} {
+	for _, prefix := range []string{"a1Dev flow land feat/own", "a1Dev flow land feat/red", "a2Dev flow land feat/red", "a4Dev flow land feat/gate", "a1Dev flow land feat/pass", "a5Dev flow land feat/pass", "Dev flow land feat/green"} {
 		deadline := time.Now().Add(5 * time.Second)
 		for {
 			mu.Lock()
@@ -381,7 +391,10 @@ echo "smoke landed $1"
 			for _, msg := range snapshot {
 				if strings.HasPrefix(msg, prefix) {
 					found = true
-					if strings.Contains(prefix, "feat/red") && (!strings.Contains(msg, "integration gate failed") || !strings.Contains(msg, "Log: ")) {
+					if strings.Contains(prefix, "feat/pass") && (!strings.Contains(msg, "fixture push refused") || !strings.Contains(msg, git(t, pass, "rev-parse", "HEAD"))) {
+						t.Fatal(msg)
+					}
+					if strings.Contains(prefix, "feat/red") && (!strings.Contains(msg, "integration gate failed") || !strings.Contains(msg, "TestIntegration") || !strings.Contains(msg, "/fixture/land-batch-culprit.log")) {
 						t.Fatal(msg)
 					}
 				}
