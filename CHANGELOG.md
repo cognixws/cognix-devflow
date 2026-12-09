@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.1
+
+- Open the workspace's Settings › Scripts from Queue's Review button.
+- Show a refused door in the page's alert line instead of swallowing it.
+- It needs a COGNIX[WS] core with the dock workspace-door change.
+
 ## 0.15.0
 
 - Return the run ID and queue position as soon as Dev flow admits a land request.
