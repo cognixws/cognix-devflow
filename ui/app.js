@@ -13,6 +13,10 @@
   // person picks one of the workspaces the Dev flow is on in.
   let chosen = null, choices = null;
   const workspace = () => ctxDoor?.current()?.workspace || chosen;
+  // The door also exists in the Queue dock, which knows a chosen workspace
+  // but not a context one: only a page opened in a workspace may start the
+  // setup agent there, or the dock would offer a button the host refuses.
+  const openedInWorkspace = () => !!ctxDoor?.current()?.workspace;
   const TABS = ["board", "queue", "checks", "activity"];
   const DOCK = !!window.DF_DOCK;
   let tab = DOCK ? "queue" : "board", data = {}, error = "", loading = true, timer = 0;
@@ -104,7 +108,7 @@
   function gated(d) {
     switch (d.state) {
       case "no-contract":
-        return ws
+        return ws && openedInWorkspace()
           ? empty("Set up the Dev flow", "This project has no checks yet. An agent reads it and proposes them; you review them before anything runs.", "Set up with an agent", "setup")
           : empty("Set up the Dev flow", "This project has no Dev flow contract. Open the workspace’s Scripts settings to review its configuration.", "Open settings", "review");
       case "untrusted":
@@ -302,10 +306,22 @@
       case "q-stop-yes": change(a.dataset.ticket, "stop"); return;
       case "setup": ws?.newAgent({ prompt: SETUP_TASK, name: "Dev flow setup" }); break;
       case "agent": ws?.newAgent({}); break;
-      case "review":
-        if (ws) ws.settings({ section: "scripts" });
-        else if (w) links?.open(location.origin + "/#/workspaces/" + encodeURIComponent(w.id) + "/settings?section=scripts");
+      case "review": {
+        note = "";
+        if (!w) { note = "Choose a workspace first."; render(); break; }
+        // In a workspace or the Queue dock the host opens the workspace's
+        // Scripts settings itself; elsewhere it is a link the host may only
+        // open in a window. A refusal is said here, never swallowed.
+        const opened = ws
+          ? ws.settings({ section: "scripts", workspace: w.id })
+          : links?.open(location.origin + "/#/workspaces/" + encodeURIComponent(w.id) + "/settings?section=scripts");
+        Promise.resolve(opened).catch(() => {
+          const label = (a.textContent || "").trim();
+          note = "Couldn't open the workspace's Settings." + (label ? " Select " + label + " to try again." : "");
+          render();
+        });
         break;
+      }
       case "retry": loading = true; render(); load(); break;
       case "hooks-on": case "hooks-off": {
         const on = a.dataset.act === "hooks-on";

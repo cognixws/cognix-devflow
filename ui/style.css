@@ -134,6 +134,9 @@ button.danger-fill{background:var(--pc-danger);border-color:var(--pc-danger);col
 .menu{border-color:color-mix(in srgb,var(--pc-text) 24%,var(--pc-elevated))}
 .menu button:hover,.menu button:focus-visible{background:color-mix(in srgb,var(--pc-text) 11%,var(--pc-elevated));outline:0}
 .in-dock{padding:16px 16px 18px}
+/* A dock panel is short: the blocked state with an alert line keeps its one
+   action on screen instead of below the fold. */
+.in-dock .empty{padding:16px 8px}
 @media (max-width:720px){
   .queue .tr{grid-template-columns:22px minmax(0,1fr) auto;gap:4px 10px}
   .queue .tr>span:nth-child(1){display:block;grid-row:1;grid-column:1;text-align:left}
