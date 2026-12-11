@@ -145,3 +145,69 @@ test("the dock offers Open settings, not the setup agent, without a contract", a
   listeners.click({ target: { closest: (sel) => sel === "[data-act]" ? { dataset: { act: "review" } } : null } });
   assert.deepEqual(calls, ["scripts@" + workspace.id]);
 });
+
+// Card 381: the dock's "Dev flow" tab is the whole page. With several
+// workspaces and no context one it asks first; the host's tab names it.
+test("the dock with several workspaces asks for one first, no visible h1", async () => {
+  const root = {
+    innerHTML: "",
+    addEventListener() {},
+    setAttribute() {},
+    classList: { toggle(name, on) { if (name === "in-dock") root.inDock = on; } },
+  };
+  const board = { state: "ready", checks: 2, main: "main", inFlight: [{ branch: "feat/x", path: "/w/x", agent: "Builder", ahead: 1, behind: 0, checks: { is: "passed", text: "Passed" }, close: { is: "owed", text: "Owed" }, land: { is: "", text: "" } }], topics: [], notes: [], hooks: { on: true } };
+  const doors = {
+    process: { request: async (path) => ({ status: 200, body: JSON.stringify(
+      path === "/page/workspaces" ? { workspaces: [workspace, { id: "two", name: "Two" }] } : board
+    ) }) },
+    context: { current: () => ({ source: "dock" }), onChange() {} },
+    workspace: null,
+    links: { open() {} },
+  };
+  await runInNewContext(app, {
+    document: { getElementById: (id) => id === "root" ? root : {}, addEventListener() {} },
+    window: {}, location: { origin: "https://host.test" },
+    picode: { use: async (door) => doors[door] },
+    setTimeout() {}, clearTimeout() {},
+  });
+  await new Promise(setImmediate);
+  // Two workspaces and no context one: the picker asks first.
+  assert.match(root.innerHTML, /Choose a workspace/);
+  assert.doesNotMatch(root.innerHTML, /<h1>Dev flow<\/h1>/);
+  assert.equal(root.inDock, true);
+});
+
+test("the dock opens on Board with the tabs and the picker in one row", async () => {
+  const listeners = {};
+  const root = {
+    innerHTML: "",
+    addEventListener: (event, listener) => { listeners[event] = listener; },
+    setAttribute() {},
+    classList: { toggle() {} },
+  };
+  const board = { state: "ready", checks: 2, main: "main", inFlight: [{ branch: "feat/x", path: "/w/x", agent: "Builder", ahead: 1, behind: 0, checks: { is: "passed", text: "Passed" }, close: { is: "owed", text: "Owed" }, land: { is: "", text: "" } }], topics: [], notes: [], hooks: { on: true } };
+  const doors = {
+    process: { request: async (path) => ({ status: 200, body: JSON.stringify(
+      path === "/page/workspaces" ? { workspaces: [workspace, { id: "two", name: "Two" }] } : board
+    ) }) },
+    context: { current: () => ({ source: "dock" }), onChange() {} },
+    workspace: null,
+    links: { open() {} },
+  };
+  await runInNewContext(app, {
+    document: { getElementById: (id) => id === "root" ? root : {}, addEventListener() {} },
+    window: {}, location: { origin: "https://host.test" },
+    picode: { use: async (door) => doors[door] },
+    setTimeout() {}, clearTimeout() {},
+  });
+  await new Promise(setImmediate);
+  listeners.click({ target: { closest: (sel) => sel === "[data-pick]" ? { dataset: { pick: workspace.id } } : null } });
+  await new Promise(setImmediate);
+  const html = root.innerHTML;
+  assert.match(html, /class="head dock-head"><h1 class="visually-hidden">Dev flow<\/h1><div class="seg" role="tablist"/);
+  assert.match(html, /aria-selected="true" data-tab="board">Board/);
+  assert.match(html, /data-tab="queue">Queue/);
+  assert.match(html, /<select class="wspick"/);
+  assert.match(html, /<\/div><p class="summary">2 checks · lands on <span class="mono">main<\/span><\/p><select/, "the summary rides the sticky row");
+  assert.ok(html.indexOf("In flight") < html.indexOf("is protected here"), "In flight comes before the protection tile");
+});

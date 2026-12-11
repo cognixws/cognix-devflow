@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.0
+
+- The bottom dock's tab is now the whole Dev flow page, named "Dev flow", in place of the Queue tab: Board, Queue, Checks and Activity, with the tabs and the workspace on one row that stays put. On a COGNIX[WS] whose dock pages have no Apps tile (card 381), the page's tile goes; the workspace's Dev flow page stays.
+- A row's menu near the bottom of a short frame opens upward, and switching tab closes it.
+
 ## 0.15.1
 
 - Open the workspace's Settings › Scripts from Queue's Review button.

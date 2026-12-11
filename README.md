@@ -53,7 +53,9 @@ branches in flight, with a ⋯ menu per branch to run its checks, close it,
 land it or open its agent. **Queue**: what runs now, the land queue in
 order (move a waiting ticket earlier, later or first, or stop it; nothing
 passes the ticket holding the target) and the recent verdicts. **Checks**
-and **Activity**. The same queue is a **Queue** tab of the bottom dock. A
+and **Activity**. The same page, all four tabs, is the **Dev flow** tab of
+the bottom dock, where it has no Apps tile: compact there, with the tabs
+and the workspace on one row that stays put while it scrolls. A
 project without a land command lands through COGNIX[WS]'s Merge, and the tab shows
 that queue read only (ordered and stopped on the Merge cards); a project with a land command
 and no `queue` shows only the Dev flow's own runs.

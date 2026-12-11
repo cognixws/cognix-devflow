@@ -1,4 +1,5 @@
-// The Dev flow workspace page (door D): Board, Checks, Activity. Everything
+// The Dev flow page (door D): Board, Queue, Checks, Activity. The same page
+// is the bottom dock's "Dev flow" tab (context source "dock"), compact there. Everything
 // comes from the extension's process through the daemon's relay; the page
 // only reads. Actions that need the person go through the workspace door:
 // New agent with the setup task, or the workspace's Scripts settings.
@@ -13,13 +14,15 @@
   // person picks one of the workspaces the Dev flow is on in.
   let chosen = null, choices = null;
   const workspace = () => ctxDoor?.current()?.workspace || chosen;
-  // The door also exists in the Queue dock, which knows a chosen workspace
+  // The door also exists in the dock, which knows a chosen workspace
   // but not a context one: only a page opened in a workspace may start the
   // setup agent there, or the dock would offer a button the host refuses.
   const openedInWorkspace = () => !!ctxDoor?.current()?.workspace;
   const TABS = ["board", "queue", "checks", "activity"];
-  const DOCK = !!window.DF_DOCK;
-  let tab = DOCK ? "queue" : "board", data = {}, error = "", loading = true, timer = 0;
+  // The dock gives the page a short frame: one sticky row of sub-tabs and
+  // workspace, the In-flight table first, the rest below the fold.
+  const DOCK = ctxDoor?.current()?.source === "dock";
+  let tab = "board", data = {}, error = "", loading = true, timer = 0;
   let menuFor = "", confirmFor = "", note = "";
 
   const busy = new Map(); // ticket -> "Moving…" | "Stopping…"
@@ -80,6 +83,9 @@
     data = {}; loading = true; render(); load();
   });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+  // The dock's sticky row stays on top while the frame scrolls: an open row
+  // menu would slide under or over it, so scrolling closes it.
+  if (DOCK) window.addEventListener?.("scroll", () => { if (menuFor) { menuFor = ""; render(); } }, { passive: true });
 
   // ---- pieces ------------------------------------------------------------
   const ago = (unix) => {
@@ -167,6 +173,8 @@
       : h.reset
         ? `<div class="tile warn"><span>Another tool (often Husky, when packages install) switched off protection of <span class="mono">${esc(d.main)}</span>. Agents can commit straight to it again.</span><button type="button" class="primary" data-act="hooks-on">Turn it on again</button></div>`
         : `<div class="tile"><span>Agents can still commit straight to <span class="mono">${esc(d.main)}</span> in this project.</span><button type="button" data-act="hooks-on">Protect ${esc(d.main)}</button></div>`;
+    if (DOCK) return `${dockSummary(head)}<h2>In flight</h2>${table}${guard ? `<div class="guard">${guard}</div>` : ""}
+      <div class="cols2"><div><h2>Next up</h2><ul class="list">${topics}</ul></div><div><h2>Recent notes</h2><ul class="list">${notes}</ul></div></div>`;
     return `${head}${guard}<h2>In flight</h2>${table}
       <div class="cols2"><div><h2>Next up</h2><ul class="list">${topics}</ul></div><div><h2>Recent notes</h2><ul class="list">${notes}</ul></div></div>`;
   }
@@ -205,14 +213,10 @@
           }).join("")}
         </div>`;
     const verdicts = `<h2>Recent verdicts</h2>${d.verdicts.length ? `<ul class="list runs">${d.verdicts.map((v) => runRow(v, true)).join("")}</ul>` : `<div class="tile"><span>No verdict yet: checks, closes and lands show here when they end.</span></div>`}`;
-    const name = workspace()?.name || "";
-    const pick = DOCK && choices && choices.length > 1
-      ? `<select class="wspick" data-act="dock-pick" aria-label="Workspace">${choices.map((c) => `<option value="${esc(c.id)}"${c.id === workspace()?.id ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select>`
-      : esc(name);
     const landing = d.rows.filter((r) => r.state === "landing").length;
-    const head = DOCK ? `<p class="summary">${pick} · lands on <span class="mono">${esc(d.main)}</span>${d.bound ? ` · ${landing ? landing + " landing · " : ""}${d.rows.length - landing} in line` : ""}</p>` : "";
+    const head = DOCK ? `<p class="summary">Lands on <span class="mono">${esc(d.main)}</span>${d.bound ? ` · ${landing ? landing + " landing · " : ""}${d.rows.length - landing} in line` : ""}</p>` : "";
     const foot = !DOCK && d.merge ? `<p class="muted foot">Changes land through Merge: order and stop them on their Merge cards.</p>` : !DOCK && d.bound && d.land ? `<p class="muted foot">Order kept by <span class="mono">${esc(d.land.replace("{branch}", "<branch>"))}</span>; a person may move a ticket.</p>` : "";
-    return `${head}${red}${running}<h2>Land queue</h2>${rows}${verdicts}${foot}`;
+    return `${dockSummary(head)}${red}${running}<h2>Land queue</h2>${rows}${verdicts}${foot}`;
   }
 
   function checks(d) {
@@ -248,25 +252,59 @@
     return `<section class="empty"><h2>Choose a workspace</h2><p>The Dev flow is on in ${choices.length} workspaces.</p><div class="pick">${choices.map((c) => `<button type="button" data-pick="${esc(c.id)}">${esc(c.name)}</button>`).join("")}</div></section>`;
   }
 
+  // In the dock the host's tab already says "Dev flow"; with several
+  // workspaces the dock has no context one, so the row carries a picker.
+  function dockPick() {
+    if (!choices || choices.length < 2) return "";
+    return `<select class="wspick" data-act="dock-pick" aria-label="Workspace">${choices.map((c) => `<option value="${esc(c.id)}"${c.id === workspace()?.id ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select>`;
+  }
+
+  // In the dock a tab's one-line summary rides the sticky row beside the
+  // sub-tabs, so the dock's default height shows more of the table.
+  let summary = "";
+  function dockSummary(head) {
+    if (!DOCK) return head;
+    summary = head.replace(/^<p class="summary">([\s\S]*)<\/p>$/, "$1");
+    return "";
+  }
+
   function render() {
-    if (!workspace() && !loading && !error) { root.innerHTML = `<header class="head"><h1>Dev flow</h1></header>${picker()}`; return; }
+    root.classList.toggle("in-dock", DOCK);
+    summary = "";
+    if (!workspace() && !loading && !error) { root.innerHTML = `<header class="head">${DOCK ? '<h1 class="visually-hidden">Dev flow</h1>' : "<h1>Dev flow</h1>"}</header>${picker()}`; return; }
     const d = data[tab];
     let body;
     if (!d && !error) body = `<div class="skel" aria-label="Reading"><div class="skel-line w70"></div><div class="skel-line w55"></div><div class="skel-line w40"></div></div>`;
     else if (!d) body = `<section class="empty"><h2>The Dev flow is not answering</h2><p>${esc(error)}</p><button type="button" data-act="retry">Try again</button></section>`;
     else body = gated(d) || (tab === "board" ? board(d) : tab === "queue" ? queue(d) : tab === "checks" ? checks(d) : activity(d));
     const ready = (d && d.state === "ready") || (!d && data.board && data.board.state === "ready");
-    root.classList.toggle("in-dock", DOCK);
     const noteLine = note ? `<p class="stale" role="alert">${esc(note)}</p>` : "";
-    if (DOCK) { root.innerHTML = `<h1 class="visually-hidden">Land queue</h1>${noteLine}${body}`; return; }
+    if (DOCK) {
+      root.innerHTML = `<header class="head dock-head"><h1 class="visually-hidden">Dev flow</h1>${ready || tab !== "board" ? tabs() : ""}${summary ? `<p class="summary">${summary}</p>` : ""}${dockPick()}</header>${noteLine}${error && d ? `<p class="stale" role="status">Showing the last answer: ${esc(error)}</p>` : ""}${body}`;
+      placeMenu();
+      return;
+    }
     // Inside a workspace the host's tab already says "Dev flow".
     const h1 = ctxDoor?.current()?.workspace ? '<h1 class="visually-hidden">Dev flow</h1>' : "<h1>Dev flow</h1>";
     root.innerHTML = `<header class="head">${h1}${ready || tab !== "board" ? tabs() : ""}</header>${noteLine}${error && d ? `<p class="stale" role="status">Showing the last answer: ${esc(error)}</p>` : ""}${body}`;
+    placeMenu();
+  }
+
+  // A row menu near the bottom of a short frame (the dock) opens upward
+  // when there is more room above, so no item lands below the fold.
+  function placeMenu() {
+    const menu = menuFor && root.querySelector?.(".menu");
+    if (!menu || typeof window.innerHeight !== "number") return;
+    const r = menu.getBoundingClientRect();
+    const btn = menu.parentElement.getBoundingClientRect();
+    // The dock's sticky row covers the top of the frame.
+    const top = root.querySelector(".dock-head")?.getBoundingClientRect().bottom || 0;
+    if (r.bottom > window.innerHeight && btn.top - r.height >= top) menu.classList.add("up");
   }
 
   root.addEventListener("click", (e) => {
     const t = e.target.closest("[data-tab]");
-    if (t) { tab = t.dataset.tab; render(); load(); return; }
+    if (t) { tab = t.dataset.tab; menuFor = ""; confirmFor = ""; render(); load(); return; }
     const p = e.target.closest("[data-pick]");
     if (p) { chosen = (choices || []).find((c) => c.id === p.dataset.pick) || null; data = {}; loading = true; render(); load(); return; }
     const a = e.target.closest("[data-act]");
@@ -309,7 +347,7 @@
       case "review": {
         note = "";
         if (!w) { note = "Choose a workspace first."; render(); break; }
-        // In a workspace or the Queue dock the host opens the workspace's
+        // In a workspace or the dock the host opens the workspace's
         // Scripts settings itself; elsewhere it is a link the host may only
         // open in a window. A refusal is said here, never swallowed.
         const opened = ws
@@ -346,7 +384,7 @@
     const t = e.target.closest("[role=tab]");
     if (!t || (e.key !== "ArrowRight" && e.key !== "ArrowLeft")) return;
     const i = (TABS.indexOf(tab) + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length;
-    tab = TABS[i]; render(); load();
+    tab = TABS[i]; menuFor = ""; confirmFor = ""; render(); load();
     root.querySelector(`[data-tab="${tab}"]`)?.focus();
   });
 

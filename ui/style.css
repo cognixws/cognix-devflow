@@ -160,3 +160,18 @@ button.danger-fill{background:var(--pc-danger);border-color:var(--pc-danger);col
 .tile+h2,.tile.warn+h2{margin-top:14px}
 .busy{font-size:var(--pc-fs-label);padding-right:4px}
 select.wspick{height:28px;border-radius:var(--pc-radius);border:1px solid var(--pc-border-strong);background:var(--pc-elevated);color:var(--pc-text);font:inherit;padding:0 6px}
+
+/* ---- The bottom dock's Dev flow tab: a short frame ----
+   The sub-tabs and the workspace stay on one sticky row, so they are
+   reachable at the dock's default height and after any scroll; the
+   In-flight table comes first. */
+.in-dock{padding:0 14px 14px}
+.in-dock .dock-head{position:sticky;top:0;z-index:6;margin:0 -14px 6px;padding:8px 14px;background:var(--pc-bg);border-bottom:1px solid var(--pc-border);justify-content:flex-start;flex-wrap:nowrap}
+.in-dock .dock-head .seg{flex:none}
+.in-dock .dock-head .wspick{height:var(--pc-ctl-h);margin-left:auto;max-width:40%}
+.in-dock h2{margin:10px 0 6px}
+.in-dock .summary{margin:0 0 2px}
+.in-dock .guard{margin-top:10px}
+.menu.up{top:auto;bottom:32px}
+.in-dock .menu{z-index:7}
+.in-dock .dock-head .summary{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
