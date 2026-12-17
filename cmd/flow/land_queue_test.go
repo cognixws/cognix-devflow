@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -158,6 +157,8 @@ echo "smoke landed $1"
 	var messages []string
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/ext/v1/tool-caller/verify":
+			verifyProof(w, r)
 		case "/api/ext/v1/me":
 			writeJSON(w, hostapi.Identity{APIVersion: 29})
 		case "/api/ext/v1/workspaces":
@@ -231,7 +232,7 @@ echo "smoke landed $1"
 		}
 		t.Logf("run %s reports %s, log %s", runID(r), status, path)
 	}
-	if _, err := call(info, "POST", "/runs", startReq{Kind: "land", Workspace: "w1", WorkDir: red, Agent: "a1", Branch: "feat/pass"}, ""); err == nil || !strings.Contains(err.Error(), "only the creator") {
+	if _, err := call(info, "POST", "/runs", startReq{Kind: "land", Workspace: "w1", WorkDir: red, Agent: "a1", Branch: "feat/pass"}, ""); err == nil || !strings.Contains(err.Error(), "fresh caller proof") {
 		t.Fatalf("forged caller identity was not refused: %v", err)
 	}
 	first := toolCall(t, data, own, "land", nil)
@@ -254,7 +255,7 @@ echo "smoke landed $1"
 	if !refuse.IsError || !strings.Contains(resultText(refuse), "only the creator") {
 		t.Fatal(refuse)
 	}
-	third := toolCallAs(t, data, selfRed, "", "land", nil)
+	third := toolCallAs(t, data, selfRed, "self", "land", nil)
 	if third.IsError || !strings.Contains(resultText(third), "position 3") {
 		t.Fatal(third)
 	}
@@ -281,47 +282,10 @@ echo "smoke landed $1"
 		t.Fatal(refuse)
 	}
 	t.Log("non-creator refused with the queue empty")
-	forged := startReq{Kind: "land", Workspace: "w1", WorkDir: dir, Agent: "a1", Branch: "feat/pass",
-		RequestID: randHex(16), ExpiresAt: time.Now().Add(landRequestTTL).UnixMilli()}
-	if _, err := call(info, "POST", "/runs", forged, ""); err == nil || !strings.Contains(err.Error(), "more than one active agent") {
-		t.Fatalf("unsigned caller bypassed ambiguous checkout: %v", err)
-	}
-	tokenProof := hex.EncodeToString(landSignature([]byte(info.Token), forged))
-	if _, err := call(info, "POST", "/runs", forged, tokenProof); err == nil || !strings.Contains(err.Error(), "invalid land request signature") {
-		t.Fatalf("HTTP access token was accepted as the signing key: %v", err)
-	}
-	key, err := os.ReadFile(filepath.Join(data, landKeyFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	signed := forged
-	signed.Agent = "another"
-	proof := hex.EncodeToString(landSignature(key, signed))
-	if _, err := call(info, "POST", "/runs", forged, proof); err == nil || !strings.Contains(err.Error(), "invalid land request signature") {
-		t.Fatalf("a signature survived changing the caller: %v", err)
-	}
-	sign := func(req startReq) string {
-		return hex.EncodeToString(landSignature(key, req))
-	}
-	for _, row := range []struct {
-		change             func(*startReq)
-		signedBeforeChange bool
-		want               string
-	}{
-		{func(req *startReq) { req.RequestID = randHex(16) }, true, "invalid land request signature"},
-		{func(req *startReq) { req.ExpiresAt-- }, true, "invalid land request signature"},
-		{func(req *startReq) { req.RequestID = "" }, false, "missing, expired or already used"},
-		{func(req *startReq) { req.ExpiresAt = time.Now().Add(-time.Second).UnixMilli() }, false, "missing, expired or already used"},
-		{func(req *startReq) { req.ExpiresAt = time.Now().Add(2 * landRequestTTL).UnixMilli() }, false, "missing, expired or already used"},
-	} {
-		req := forged
-		proof := sign(req)
-		row.change(&req)
-		if !row.signedBeforeChange {
-			proof = sign(req)
-		}
-		if _, err := call(info, "POST", "/runs", req, proof); err == nil || !strings.Contains(err.Error(), row.want) {
-			t.Fatalf("nonce or expiry rejection: got %v, want %q", err, row.want)
+	forged := startReq{Kind: "land", Workspace: "w1", WorkDir: dir, Agent: "a1", Branch: "feat/pass", RequestID: randHex(16)}
+	for _, token := range []string{"", info.Token, randHex(32)} {
+		if _, err := call(info, "POST", "/runs", forged, token); err == nil || !strings.Contains(err.Error(), "fresh caller proof") {
+			t.Fatalf("accepted unverified land: %v", err)
 		}
 	}
 	for _, row := range []struct {
@@ -333,17 +297,16 @@ echo "smoke landed $1"
 		{"w1", repo(t), "a1", "outside the landing workspace"},
 	} {
 		req := startReq{Kind: "land", Workspace: row.workspace, WorkDir: row.path, Agent: row.agent,
-			RequestID: randHex(16), ExpiresAt: time.Now().Add(landRequestTTL).UnixMilli()}
-		if _, err := call(info, "POST", "/runs", req, sign(req)); err == nil || !strings.Contains(err.Error(), row.want) {
-			t.Fatalf("signed self-land: got %v, want %q", err, row.want)
+			RequestID: randHex(16)}
+		if _, err := call(info, "POST", "/runs", req, issueProof(req, nil)); err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Fatalf("verified self-land: got %v, want %q", err, row.want)
 		}
 	}
-	refuse = toolCallAs(t, data, dir, "another", "land", map[string]any{"branch": "feat/pass", "agent": "a1"})
+	refuse = toolCallAs(t, data, dir, "another", "land", map[string]any{"branch": "feat/pass"})
 	if !refuse.IsError || !strings.Contains(resultText(refuse), "only the creator") {
 		t.Fatalf("non-creator in shared checkout was not refused: %+v", refuse)
 	}
-	forged.ExpiresAt = time.Now().Add(landRequestTTL).UnixMilli()
-	proof = sign(forged)
+	proof := issueProof(forged, nil)
 	passed, err := call(info, "POST", "/runs", forged, proof)
 	if err != nil {
 		t.Fatal(err)
@@ -351,8 +314,8 @@ echo "smoke landed $1"
 	if r := wait(passed.ID); !r.IsError || !strings.Contains(resultText(r), "Landed feat/pass at "+git(t, pass, "rev-parse", "HEAD")) || !strings.Contains(resultText(r), "fixture push refused") {
 		t.Fatal(r)
 	}
-	if _, err := call(info, "POST", "/runs", forged, proof); err == nil || !strings.Contains(err.Error(), "already used") {
-		t.Fatalf("signed land replayed after completion: %v", err)
+	if _, err := call(info, "POST", "/runs", forged, proof); err == nil || !strings.Contains(err.Error(), "fresh caller proof") {
+		t.Fatalf("verified land replayed after completion: %v", err)
 	}
 	if landed, child := git(t, dir, "rev-parse", "main"), git(t, pass, "rev-parse", "HEAD"); landed != child {
 		t.Fatalf("shared-checkout coordinator did not land the child: main=%s child=%s", landed, child)
@@ -544,6 +507,8 @@ func TestLandOwnershipEdges(t *testing.T) {
 	receipt := make(chan struct{})
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/ext/v1/tool-caller/verify":
+			verifyProof(w, r)
 		case "/api/ext/v1/workspaces":
 			writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: dir, ExtensionOn: true}}})
 		case "/api/ext/v1/work/streams":
@@ -590,8 +555,12 @@ func TestLandOwnershipEdges(t *testing.T) {
 	if _, err := namedLandOwner("w1", run.Branch, "creator", false); err == nil {
 		t.Fatal("creator authorized for an archived owner")
 	}
-	if caller, err := landCaller("w1", wt); err == nil || caller != "" {
-		t.Fatalf("archived agent identified as an active caller: %q %v", caller, err)
+	common, err := filepath.EvalSymlinks(filepath.Join(dir, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySelfLandOwner("w1", run.Branch, "owner", common); err == nil {
+		t.Fatal("archived agent identified as an active caller")
 	}
 }
 
@@ -668,6 +637,8 @@ echo "$1"
 	receipts := make(chan struct{}, 2)
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/ext/v1/tool-caller/verify":
+			verifyProof(w, r)
 		case "/api/ext/v1/workspaces":
 			writeJSON(w, map[string]any{"workspaces": workspaces})
 		case "/api/ext/v1/work/streams":
@@ -687,15 +658,16 @@ echo "$1"
 	t.Setenv("PICODE_URL", host.URL)
 	t.Setenv("PICODE_EXT_TOKEN", "test")
 	t.Setenv("PICODE_EXT_PROXY_SECRET", "test-relay")
-	if caller, err := landCaller("w1", dir); err != nil || caller != "primary" {
-		t.Fatalf("primary checkout caller: %q %v", caller, err)
-	}
-
 	s := &server{data: tmp, token: "token", sem: make(chan struct{}, 2), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
 	post := func(workspace, path string) (*Run, error) {
 		body, _ := json.Marshal(startReq{Kind: "land", WorkDir: path, Workspace: workspace})
 		req := httptest.NewRequest("POST", "/runs", bytes.NewReader(body))
 		req.Header.Set("X-Flow-Token", s.token)
+		agent := "a1"
+		if workspace == "w2" {
+			agent = "a2"
+		}
+		req.Header.Set(proofHeader, issueProof(startReq{Kind: "land", Agent: agent, Workspace: workspace, WorkDir: path, RequestID: randHex(16)}, nil))
 		w := httptest.NewRecorder()
 		s.auth(s.start)(w, req)
 		if w.Code != 200 {

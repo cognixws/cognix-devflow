@@ -238,7 +238,7 @@ func (s *server) pageBoard(w http.ResponseWriter, r *http.Request, ws pageWorksp
 		wg.Add(1)
 		go func(i int, t worktree) {
 			defer wg.Done()
-			rows[i] = s.row(t, c.Main, agents, runs[t.Path])
+			rows[i] = s.row(t, c.Main, agents, runs[t.Path], ws.ID, c.Review.Provider)
 		}(i, t)
 	}
 	wg.Wait()
@@ -278,7 +278,7 @@ func (s *server) pageBoard(w http.ResponseWriter, r *http.Request, ws pageWorksp
 	writeJSON(w, out)
 }
 
-func (s *server) row(t worktree, mainRef string, agents []hostapi.Agent, runs []*Run) rowOut {
+func (s *server) row(t worktree, mainRef string, agents []hostapi.Agent, runs []*Run, workspace, provider string) rowOut {
 	row := rowOut{Path: t.Path, Branch: t.Branch, Checks: state{Is: "none"}, Close: state{Is: "none"}, Land: state{Is: "none"}}
 	if f := strings.Fields(gitOut(t.Path, "rev-list", "--left-right", "--count", mainRef+"...HEAD")); len(f) == 2 {
 		row.Behind, _ = strconv.Atoi(f[0])
@@ -295,14 +295,21 @@ func (s *server) row(t worktree, mainRef string, agents []hostapi.Agent, runs []
 			break
 		}
 	}
+	seenClose := false
 	for _, run := range runs { // newest first
 		switch run.Kind {
 		case "check", "close":
 			if row.Checks.Is == "none" {
 				row.Checks = checkState(run)
 			}
-			if run.Kind == "close" && row.Close.Is == "none" {
-				row.Close = closeState(run)
+			if run.Kind == "close" && !seenClose {
+				if provider == "" {
+					row.Close = closeState(run)
+					seenClose = row.Close.Is != "none"
+				} else if run.Workspace == workspace && run.Branch == t.Branch {
+					row.Close = reviewState(run, t, provider, row.Uncommitted != 0)
+					seenClose = true
+				}
 			}
 		case "land":
 			if row.Land.Is == "none" {
@@ -346,6 +353,26 @@ func checkState(run *Run) state {
 		return state{Is: "failed", Text: "Failed"}
 	}
 	return state{Is: "passed", Text: "Passed " + strconv.Itoa(n) + " of " + strconv.Itoa(n)}
+}
+
+// The Board describes this checkout. Activity and Queue keep history.
+func reviewState(run *Run, tree worktree, provider string, dirty bool) state {
+	current := closeState(run)
+	if run.State == "running" {
+		return current
+	}
+	var out closeOut
+	if json.Unmarshal(run.Result, &out) != nil || out.Head != tree.Head || out.Branch != tree.Branch {
+		return state{Is: "none"}
+	}
+	if current.Is == "failed" {
+		return current
+	}
+	if dirty || run.State != "done" || run.ExitCode != 0 || !out.OK || out.Review == nil ||
+		out.Review.Provider != provider || !checkID.MatchString(out.Review.ID) || out.Review.Verdict != "PASS" {
+		return state{Is: "none"}
+	}
+	return current
 }
 
 func closeState(run *Run) state {

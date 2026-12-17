@@ -34,6 +34,8 @@ func TestTrustReviewThroughTools(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch r.URL.Path {
+		case "/api/ext/v1/tool-caller/verify":
+			verifyProof(w, r)
 		case "/api/ext/v1/me":
 			writeJSON(w, hostapi.Identity{PublicURL: "https://picode.test"})
 		case "/api/ext/v1/workspaces":
@@ -67,11 +69,8 @@ func TestTrustReviewThroughTools(t *testing.T) {
 	t.Setenv("PICODE_URL", host.URL)
 	t.Setenv("PICODE_EXT_TOKEN", "test")
 	data := t.TempDir()
-	s := &server{data: data, token: "runs", landKey: []byte(strings.Repeat("a", 32))}
+	s := &server{data: data, token: "runs"}
 	s.rememberTrusted("w1", hostapi.Project{Trusted: true, Section: json.RawMessage(old)})
-	if err := writeAtomic(filepath.Join(data, landKeyFile), s.landKey, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	proc := httptest.NewServer(http.HandlerFunc(s.auth(s.start)))
 	defer proc.Close()
 	addr, _ := url.Parse(proc.URL)

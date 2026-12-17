@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.18.0
+
+- Require a recorded PASS at the current Git commit by adding `review` to
+  a trusted Dev flow contract. The optional check can use model quota.
+- Request the checks permission during install or update. Close and Land
+  now verify the agent through the host. Requires COGNIX[WS] extension
+  API 35 or later.
+
 ## 0.17.0
 
 - Add the `diagnosing-bugs` skill and guide for reproducing failures, isolating causes and proving fixes with the project's checks.

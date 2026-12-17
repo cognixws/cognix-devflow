@@ -29,7 +29,8 @@ func toolCall(t *testing.T, data, dir, tool string, args map[string]any) toolRes
 
 func toolCallAs(t *testing.T, data, dir, agent, tool string, args map[string]any) toolResult {
 	t.Helper()
-	req := map[string]any{"protocol": "picode-tools/1", "requestId": randHex(16), "capability": "flow", "tool": tool, "arguments": args,
+	proof := issueProof(startReq{Kind: tool, Agent: agent, Workspace: "w1", WorkDir: dir, RequestID: randHex(16)}, args)
+	req := map[string]any{"callerProof": proof, "protocol": "picode-tools/1", "requestId": randHex(16), "capability": "flow", "tool": tool, "arguments": args,
 		"context": map[string]any{"agent": agent, "workspace": "w1", "workDir": dir, "dataDir": data}}
 	in, _ := json.Marshal(req)
 	old, _ := os.Getwd()
@@ -55,6 +56,8 @@ func TestToolsThroughTheProcess(t *testing.T) {
 	receipt := make(chan struct{})
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/ext/v1/tool-caller/verify":
+			verifyProof(w, r)
 		case "/api/ext/v1/workspaces":
 			writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: dir, ExtensionOn: true}}})
 		case "/api/ext/v1/work/streams":

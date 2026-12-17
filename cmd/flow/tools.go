@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,13 +17,13 @@ import (
 
 // toolRequest is the picode-tools/1 request on stdin (ADR-0240).
 type toolRequest struct {
-	Protocol   string          `json:"protocol"`
-	RequestID  string          `json:"requestId"`
-	Capability string          `json:"capability"`
-	Tool       string          `json:"tool"`
-	Arguments  json.RawMessage `json:"arguments"`
-	Settings   map[string]any  `json:"settings,omitempty"`
-	Context    struct {
+	Protocol    string          `json:"protocol"`
+	CallerProof string          `json:"callerProof"`
+	Capability  string          `json:"capability"`
+	Tool        string          `json:"tool"`
+	Arguments   json.RawMessage `json:"arguments"`
+	Settings    map[string]any  `json:"settings,omitempty"`
+	Context     struct {
 		Agent        string `json:"agent"`
 		Workspace    string `json:"workspace"`
 		WorkDir      string `json:"workDir"`
@@ -79,18 +78,8 @@ func cmdToolsExec(stdin io.Reader, stdout io.Writer) error {
 			args = append(args, "--only="+o)
 		}
 		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: "check", WorkDir: dir, Workspace: req.Context.Workspace, Args: args}))
-	case "close":
-		var args []string
-		if boolean("strict") {
-			args = append(args, "--strict")
-		}
-		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: "close", WorkDir: dir, Workspace: req.Context.Workspace, Args: args}))
-	case "land":
-		branch := str("branch")
-		if _, present := a["branch"]; present && branch == "" {
-			return writeTool(stdout, toolError("Name a non-empty branch or omit branch to land your own checkout."))
-		}
-		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: "land", WorkDir: dir, Workspace: req.Context.Workspace, Agent: req.Context.Agent, Branch: branch, RequestID: req.RequestID}))
+	case "close", "land":
+		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: req.Tool, proof: req.CallerProof}))
 	case "wait":
 		return writeTool(stdout, waitRun(req.Context.DataDir, str("run")))
 	case "debt":
@@ -165,13 +154,13 @@ func processDown(kind string) toolResult {
 // localProcess is the process's one client to its background process. One
 // client for the life of the process reuses its connection instead of
 // leaving every call's socket idle in an abandoned client.
-var localProcess = &http.Client{Transport: &http.Transport{
+var localProcess = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{
 	MaxIdleConns:        4,
 	MaxIdleConnsPerHost: 2,
 	IdleConnTimeout:     30 * time.Second,
 }}
 
-func call(info serveInfo, method, path string, body any, signature string) (*Run, error) {
+func call(info serveInfo, method, path string, body any, proof string) (*Run, error) {
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -182,8 +171,8 @@ func call(info serveInfo, method, path string, body any, signature string) (*Run
 	req, _ := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(info.Port)+path, rd)
 	req.Header.Set("X-Flow-Token", info.Token)
 	req.Header.Set("Content-Type", "application/json")
-	if signature != "" {
-		req.Header.Set(landSignatureHeader, signature)
+	if proof != "" {
+		req.Header.Set(proofHeader, proof)
 	}
 	resp, err := localProcess.Do(req)
 	if err != nil {
@@ -203,19 +192,7 @@ func submitRun(dataDir string, request startReq) toolResult {
 	if err != nil {
 		return processDown(request.Kind)
 	}
-	var signature string
-	if request.Kind == "land" && request.Agent != "" {
-		if request.RequestID == "" {
-			return toolError("The land tool call needs a request ID.")
-		}
-		request.ExpiresAt = time.Now().Add(landRequestTTL).UnixMilli()
-		key, err := os.ReadFile(filepath.Join(dataDir, landKeyFile))
-		if err != nil || len(key) != 32 {
-			return toolError("Could not authenticate the land caller with the Dev flow background process.")
-		}
-		signature = hex.EncodeToString(landSignature(key, request))
-	}
-	run, err := call(info, "POST", "/runs", request, signature)
+	run, err := call(info, "POST", "/runs", request, request.proof)
 	if err != nil {
 		return toolError(err.Error())
 	}

@@ -162,62 +162,6 @@ func branchCheckout(root, branch string) (string, error) {
 	return path, nil
 }
 
-// landCaller derives the agent from door R's active work streams. The
-// loopback token grants access to the service, but does not identify an agent.
-func landCaller(workspace, workDir string) (string, error) {
-	repo, err := gitx.Open(workDir)
-	if err != nil {
-		return "", err
-	}
-	repository, err := filepath.EvalSymlinks(repo.CommonDir)
-	if err != nil {
-		return "", err
-	}
-	if err := landWorkspaceRepository(workspace, repository); err != nil {
-		return "", err
-	}
-	branch := repo.Branch()
-	if _, err := branchCheckout(repo.Root, branch); err != nil {
-		return "", err
-	}
-	caller, err := checkoutLandOwner(workspace, branch)
-	if err != nil {
-		return "", err
-	}
-	if caller != "" {
-		return caller, nil
-	}
-	// Door R omits the target checkout. A coordinator may work there,
-	// so use the agents door's live checkout records for the primary tree.
-	if repo.IsMainCheckout() {
-		agents, err := hostapi.FromEnv().Agents(workspace)
-		if err != nil {
-			return "", fmt.Errorf("could not read the landing workspace's agents: %w", err)
-		}
-		root, err := filepath.EvalSymlinks(repo.Root)
-		if err != nil {
-			return "", err
-		}
-		for _, agent := range agents {
-			if agent.ID == "" || agent.WorkDir == "" || !agent.Running || agent.State == "archived" {
-				continue
-			}
-			path, err := filepath.EvalSymlinks(agent.WorkDir)
-			if err != nil || path != root {
-				continue
-			}
-			if caller != "" && caller != agent.ID {
-				return "", errors.New("more than one active agent uses this checkout")
-			}
-			caller = agent.ID
-		}
-	}
-	if caller == "" {
-		return "", errors.New("no active agent uses this checkout")
-	}
-	return caller, nil
-}
-
 func namedLandOwner(workspace, branch, caller string, person bool) (string, error) {
 	streams, err := branchStreams(workspace, branch)
 	if err != nil {

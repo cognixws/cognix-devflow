@@ -68,7 +68,7 @@ func FromEnv() *Client {
 			tr.TLSClientConfig = &tls.Config{RootCAs: pool}
 		}
 	}
-	c := &Client{base: base, token: tok, http: &http.Client{Timeout: 10 * time.Second, Transport: tr}}
+	c := &Client{base: base, token: tok, http: &http.Client{Timeout: 10 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	clients[key] = c
 	return c
 }

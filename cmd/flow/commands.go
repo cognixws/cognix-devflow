@@ -200,7 +200,11 @@ func lastLines(s string, n int) []string {
 	return ls
 }
 
+// Only the hosted parent can turn this exit into a completed close.
+const reviewPending = 4
+
 type closeOut struct {
+	Review        *closeReview       `json:"review,omitempty"`
 	OK            bool               `json:"ok"`
 	Refused       string             `json:"refused,omitempty"`
 	Branch        string             `json:"branch"`
@@ -270,6 +274,12 @@ func cmdClose(args []string, w io.Writer) error {
 	default:
 		out.Next = "ready to land"
 	}
+	if code == 0 && s.c.Review.Provider != "" {
+		code = reviewPending
+		out.Review = &closeReview{Provider: s.c.Review.Provider}
+		out.Next = "Run Close in COGNIX[WS] to request review for this commit."
+		out.Refused = out.Next
+	}
 	out.OK = code == 0
 	return finishClose(w, out, *asJSON, code)
 }
@@ -285,6 +295,9 @@ func finishClose(w io.Writer, out closeOut, asJSON bool, code int) error {
 			fmt.Fprintf(w, "✗ %s\n", out.Refused)
 		} else {
 			printChecks(w, out.Checks)
+			if out.Review != nil && out.Review.ID != "" {
+				fmt.Fprintf(w, "Review %s · %s · %s\n", out.Review.ID, out.Review.Verdict, short(out.Head))
+			}
 			if len(out.Findings) == 0 {
 				fmt.Fprintln(w, "✓ process      notes, debts, rules, records and generated files")
 			}

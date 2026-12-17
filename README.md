@@ -9,11 +9,11 @@ The engine never calls `go`, `npm` or `pytest` on its own: your project says
 which commands are its checks and which paths make each one run. Everything
 else is the same for every repository.
 
-Status: **0.14** — the `flow` engine, the agent side (tools for the eight
+Status: **0.18** — the `flow` engine, the agent side (tools for the eight
 agent CLIs, craft skills, the background process) and the **Dev flow**
-workspace page (Board, Checks, Activity), with "Set up with an agent" for a
+workspace page (Board, Queue, Checks, Activity), with "Set up with an agent" for a
 repository that has no contract yet, and **git protection** per clone
-(`flow hooks on|off|check`; turned on from the page). Merges follow. Design:
+(`flow hooks on|off|check`; turned on from the page). Design:
 ADR-0401 in the COGNIX[WS] repository.
 
 ## In COGNIX[WS]
@@ -26,7 +26,7 @@ each answer ends with the next step:
 |---|---|
 | `status` | Branch, ahead/behind, uncommitted files, the checks this change needs, what is owed, the next step |
 | `check` | The checks this change needs, or `full=true`; waits up to 40 s, else returns a run id |
-| `close` | Checks (reusing passes), the project's rules, what is owed; `strict=true` before landing |
+| `close` | Checks (reusing passes), the project's rules, what is owed and any required review. Use `strict=true` before landing. |
 | `land` | Land your checkout, or pass `branch` to land a branch when you created every active agent on it. Both start with checks selected by the trusted target contract. |
 | `wait` | Keep waiting for a run that answered "still running" |
 | `debt` | Add a debt to a topic file, or mark one paid |
@@ -153,17 +153,44 @@ summary’s size limit. Dedupe records survive a Dev flow restart.
 | API 30 or later and missing, different or repeated marker | 403 before workspace lookup or action |
 | Host identity request fails | 502 before the action |
 
-Page reads use the existing relay checks. The manifest still declares API 28.
-Core at `b650f5169` sends the person marker and omits the host API version from
-`GET /api/ext/v1/me`. The proposed core addition is
-`"hostApiVersion": extensions.APIVersion` in that response. Dev flow enforces
-the marker once the host advertises API 30 or later.
+Dev flow 0.18 requires host API 35 or later. The **Close** and **Land**
+agent tools send a one-use caller proof to the background process.
+The daemon verifies it and returns the agent, workspace, checkout, tool
+and arguments. A queue token alone cannot identify an agent. A process
+with unrestricted access to the same operating system account can still
+interfere with other processes or steal a live credential.
 
-### Known limits
+### Require a review at Close
 
-Any process running as the same OS user can forge a land request. Land
-authorization prevents mistakes between cooperating agents. It provides no
-security boundary against a hostile local process.
+Install a Git review provider and enable it in the workspace. Review 0.1
+requires host API 37. Allow Dev flow to request checks and read the
+results when installing or updating it. To enable the module, add this
+field inside `extensions.devflow`, commit the change and trust the project
+in **Settings → Scripts**.
+
+```json
+"review": {"provider": "review", "on": "close", "require": "PASS"}
+```
+
+Use the installed provider's ID. Each attempt can use model quota. The
+person can start Close on the Board for a worktree with one builder. The
+agent's Close tool uses its own checkout. After 40 seconds, use **wait**
+with the returned Dev flow run ID. Starting a new close can use another
+review attempt.
+
+| Situation | Result |
+|---|---|
+| Field absent | Close runs the usual local checks. |
+| Local gate fails or strict mode finds missing documents | Fix the local issue before requesting review. |
+| Provider absent or more than one provider enabled | Install and enable just the configured provider. |
+| Review running | Dev flow reads the assigned check from COGNIX[WS] until it finishes or the deadline expires. |
+| PASS for the same provider, review ID, Git branch, base and HEAD | Close succeeds after rechecking the trusted project, builder and clean checkout. |
+| FIX or FAIL | Read the builder's findings, commit the correction and close again. |
+| Lost trust, changed checkout, interrupted process or no verifiable verdict | Close stays incomplete. Check the project and close again. |
+| Standalone CLI with review configured | Run Close through the COGNIX[WS] tool or Board. |
+
+The Board clears the green close when HEAD moves. Activity keeps the
+history. This setting leaves Land and Merge requirements unchanged.
 
 ## Install
 
@@ -213,7 +240,8 @@ Add a section to `.picode.json` at the root of your repository:
 | `rules` | `when` + `need` (touching these needs one of those; owed before landing) or `refuse` + `unless` (these may not be committed); `why` is the sentence shown |
 | `generated` | A command whose output files must be committed |
 | `docs` | `notes`, `topics`, `changelog`, `decisions`, `books` folders (defaults under `docs/`) |
-| `modules` | `handoff`, `changelog`, `decisions`, `books`, `ui-review` |
+| `modules` | `handoff`, `changelog`, `decisions`, `books`, `ui-review`, `review` (requires the `review` field) |
+| `review` | Enables review at Close. Supply `provider`, `on` and `require` as shown above. |
 | `ui` | Paths whose change owes a UI review (module `ui-review`, which needs `handoff`); default: `.jsx`, `.tsx`, `.vue`, `.svelte`, `.css`, `.scss`, `.html` files. The note carries `uiux-review:` and `visual-review:` lines; `FAIL` stops the close |
 | `failure` | The failure-review gate (needs `handoff`): `layers`, each with `name`, `paths` (its code), `boundary` (one line: where its failures stop), `tests` (the files that prove it) and an optional `check` (a command, best a ratchet, that runs as the check `failure-<name>` when the layer is touched). A change to a layer's code owes `failure-review: <layer> PASS (<test>)` in the note with a changed test of that layer, or `n/a — <reason>`; `FAIL` stops the close. Absent, nothing changes |
 | `audit` | Defaults for COGNIX[WS]'s page audit (the browser tool's `audit` verb, which `ui-review` runs on each captured state): `minFontPx` (the small-text floor, default 10), `ignore` (up to 20 CSS selectors left out, such as a third-party widget) and `rules` (a subset of `contrast`, `placeholder-contrast`, `clipped-text`, `covered-text`, `clipped-layer`, `tiny-text`, `page-overflow`). The engine only checks their shape |
@@ -245,8 +273,13 @@ flow agents   [--write [--force]] [--json]   the Dev flow block in AGENTS.md
 flow land                                    the project's own land command
 ```
 
-Exit codes: `0` passed, `1` a check or a rule failed (or close refused),
-`3` `--strict` and something is owed, `2` usage.
+| Exit code | Meaning |
+|---|---|
+| `0` | Passed |
+| `1` | A check or rule failed, or Close refused the change |
+| `2` | Invalid usage |
+| `3` | Documents are still owed with `--strict` |
+| `4` | Local checks passed and Close requires hosted review. Run Close through the Dev flow tool or Board. |
 
 Process rules (no stack involved): whitespace errors and conflict markers;
 the project's rules; the handoff note `docs/handoff/<date>-<branch>.md` and

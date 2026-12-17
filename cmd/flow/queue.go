@@ -465,7 +465,7 @@ func (s *server) pageRun(w http.ResponseWriter, r *http.Request, ws pageWorkspac
 		return
 	}
 	s.rememberTrusted(ws.ID, project)
-	start := startReq{WorkDir: t.Path, Kind: req.Kind, Workspace: ws.ID}
+	start := startReq{WorkDir: t.Path, Kind: req.Kind, Workspace: ws.ID, person: true, admitted: &project}
 	if req.Kind == "land" {
 		start.Branch, start.person = t.Branch, true
 		if err := s.prepareLand(&start); err != nil {

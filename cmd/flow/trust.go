@@ -45,21 +45,26 @@ func trustRefusalText(ref string) string {
 }
 
 func (s *server) checkWorkspaceTrust(workspace string) error {
+	_, err := s.workspaceProject(workspace)
+	return err
+}
+
+func (s *server) workspaceProject(workspace string) (hostapi.Project, error) {
 	host := hostapi.FromEnv()
 	if workspace == "" || host == nil {
-		return nil
+		return hostapi.Project{}, nil
 	}
 	p, err := host.Project(workspace, "")
 	if err != nil {
-		return fmt.Errorf("could not read the workspace's Dev flow contract: %w", err)
+		return p, fmt.Errorf("could not read the workspace's Dev flow contract: %w", err)
 	}
 	switch {
 	case p.Found && !p.Trusted:
-		return s.reportTrustRefusal(newTrustError(workspace, "", p))
+		return p, s.reportTrustRefusal(newTrustError(workspace, "", p))
 	case p.Trusted:
 		s.rememberTrusted(workspace, p)
 	}
-	return nil
+	return p, nil
 }
 
 func (s *server) trustDir(workspace string) string {
@@ -174,6 +179,13 @@ func describeTrustChanges(old, current *contract.Contract) string {
 		}
 	}
 
+	if old.Review != current.Review {
+		if current.Review.Provider == "" {
+			changes = append(changes, "Close will stop requiring a review.")
+		} else {
+			changes = append(changes, fmt.Sprintf("Close will require PASS from %s and may use your model quota.", current.Review.Provider))
+		}
+	}
 	compare("Land command", old.Land, current.Land)
 	compare("Full check command", old.Full, current.Full)
 	names := make([]string, 0, len(old.Checks)+len(current.Checks))

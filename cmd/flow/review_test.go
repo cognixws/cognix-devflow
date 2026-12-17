@@ -1,0 +1,267 @@
+package main
+
+import (
+	"encoding/json"
+	"github.com/cognixws/cognix-devflow/internal/hostapi"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+const reviewSection = `{"flow":1,"full":"true","review":{"provider":"review","on":"close","require":"PASS"}}`
+
+func reviewBranch(t *testing.T, section string) string {
+	t.Helper()
+	dir := repo(t)
+	git(t, dir, "switch", "-qc", "feature")
+	write(t, dir, map[string]string{".picode.json": `{"extensions":{"devflow":` + section + `}}`, "change": "test"})
+	git(t, dir, "add", "--", ".picode.json", "change")
+	git(t, dir, "commit", "-qm", "change")
+	return dir
+}
+
+func TestReviewPermission(t *testing.T) {
+	var m struct {
+		APIVersion  int
+		Permissions []string
+	}
+	b, err := os.ReadFile("../../picode-extension.json")
+	if err != nil || json.Unmarshal(b, &m) != nil || m.APIVersion < 35 {
+		t.Fatal("review needs checks API 35")
+	}
+	count := 0
+	for _, p := range m.Permissions {
+		if strings.HasPrefix(p, "checks:") {
+			if p != "checks:request" {
+				t.Fatal(p)
+			}
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatal("request permission missing")
+	}
+}
+
+func TestReviewStandalone(t *testing.T) {
+	dir := reviewBranch(t, reviewSection)
+	code, text := flow(t, dir, "close", "--json")
+	var out closeOut
+	if code == 0 || json.Unmarshal([]byte(text), &out) != nil || out.OK || !strings.Contains(out.Next, "COGNIX[WS]") {
+		t.Fatalf("%d %s", code, text)
+	}
+}
+
+func TestReviewClose(t *testing.T) {
+	t.Setenv("FLOW_TEST_AS_CLI", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PICODE_EXT_TOKEN", "test")
+	for _, kind := range []string{"pass", "page", "fix", "fail", "wrongRun", "wrongVersion", "wrongProvider", "wrongBranch", "missing", "multiple", "noGrant", "wrongAgent", "sharedPage", "unsigned", "changedHead", "revoked", "trustLost", "branchRemoval", "branchAddition", "checksFailed", "empty", "restart"} {
+		t.Run(kind, func(t *testing.T) {
+			section := reviewSection
+			if kind == "branchRemoval" {
+				section = `{"flow":1,"full":"true"}`
+			}
+			if kind == "checksFailed" {
+				section = strings.ReplaceAll(section, "true", "false")
+			}
+			dir := reviewBranch(t, section)
+			base, head := git(t, dir, "rev-parse", "main"), git(t, dir, "rev-parse", "HEAD")
+			var requests, reads atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("X-PiCode-Extension-Token") != "test" {
+					t.Error("missing host auth")
+				}
+				record := map[string]any{"id": "review_123", "revision": head, "provider": "review", "state": "done", "verdict": "PASS", "subject": map[string]string{"kind": "git", "ref": "feature", "version": base + ".." + head}}
+				switch r.URL.Path {
+				case "/api/ext/v1/workspaces/w1/project":
+					trusted := kind != "trustLost" || reads.Load() == 0
+					sec := reviewSection
+					if kind == "branchAddition" {
+						sec = `{"flow":1,"full":"true"}`
+					}
+					if kind == "checksFailed" {
+						sec = section
+					}
+					writeJSON(w, hostapi.Project{Found: true, Trusted: trusted, Digest: "known", Section: json.RawMessage(sec)})
+				case "/api/ext/v1/workspaces":
+					writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: dir, ExtensionOn: true}}})
+				case "/api/ext/v1/agents":
+					if r.URL.Query().Get("workspace") != "w1" {
+						t.Error("wrong workspace")
+					}
+					agents := []hostapi.Agent{{ID: "a1", WorkDir: dir}}
+					if kind == "sharedPage" {
+						agents = append(agents, hostapi.Agent{ID: "a2", WorkDir: dir})
+					}
+					writeJSON(w, map[string]any{"agents": agents})
+				case "/api/ext/v1/checks":
+					if r.URL.Query().Get("workspace") != "w1" {
+						t.Error("no workspace")
+					}
+					providers := []string{"review"}
+					if kind == "missing" || kind == "revoked" && reads.Load() > 0 {
+						providers = nil
+					}
+					if kind == "multiple" {
+						providers = append(providers, "other")
+					}
+					if kind == "noGrant" {
+						w.WriteHeader(403)
+						return
+					}
+					writeJSON(w, map[string]any{"providers": providers})
+				case "/api/ext/v1/checks/review/runs":
+					requests.Add(1)
+					var body map[string]string
+					if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil || body["agentId"] != "a1" || body["revision"] != head || len(body) != 2 {
+						t.Error("wrong assignment", body)
+					}
+					// Even an immediate PASS on POST must be checked against the record.
+					w.WriteHeader(201)
+					writeJSON(w, map[string]any{"run": record})
+				case "/api/ext/v1/checks/review/runs/review_123":
+					if r.Method != "GET" {
+						t.Error("expected read")
+					}
+					n := reads.Add(1)
+					switch kind {
+					case "pass":
+						if n == 1 {
+							record["state"] = "running"
+							delete(record, "verdict")
+						}
+					case "fix":
+						record["verdict"] = "FIX"
+					case "fail":
+						record["verdict"] = "FAIL"
+					case "wrongRun":
+						record["id"] = "review_other"
+					case "wrongProvider":
+						record["provider"] = "other"
+					case "wrongVersion":
+						record["subject"].(map[string]string)["version"] = head + ".." + head
+					case "wrongBranch":
+						record["subject"].(map[string]string)["ref"] = "other"
+					case "empty":
+						delete(record, "verdict")
+					case "restart":
+						w.WriteHeader(503)
+						return
+					case "changedHead":
+						git(t, dir, "commit", "--allow-empty", "-qm", "new head")
+					}
+					writeJSON(w, map[string]any{"run": record})
+				default:
+					t.Error("unexpected request", r.URL)
+					w.WriteHeader(404)
+				}
+			}))
+			defer srv.Close()
+			t.Setenv("PICODE_URL", srv.URL)
+			req := startReq{Kind: "close", Agent: "a1", WorkDir: dir, Workspace: "w1", RequestID: "signed"}
+			if kind == "page" || kind == "sharedPage" {
+				req.person = true
+				req.Agent = ""
+				req.RequestID = ""
+			}
+			if kind == "unsigned" {
+				req.RequestID = ""
+				req.Agent = ""
+			}
+			if kind == "wrongAgent" {
+				req.Agent = "a2"
+			}
+			run := Run{Kind: "close", WorkDir: dir, Workspace: "w1", Agent: req.Agent, Branch: "feature"}
+			(&server{exe: exe}).runCommand(&run, req)
+			success := kind == "pass" || kind == "page"
+			var result closeOut
+			if (run.ExitCode == 0) != success || success && (json.Unmarshal(run.Result, &result) != nil || !result.OK || reads.Load() == 0 || closeState(&run).Is != "closed") || !success && closeState(&run).Is == "closed" {
+				t.Fatalf("code=%d result=%s error=%s", run.ExitCode, run.Result, run.Stderr)
+			}
+			want := int32(1)
+			switch kind {
+			case "missing", "multiple", "noGrant", "wrongAgent", "sharedPage", "unsigned", "branchRemoval", "branchAddition", "checksFailed":
+				want = 0
+			}
+			if requests.Load() != want {
+				t.Fatalf("requests=%d want %d result=%s error=%s", requests.Load(), want, run.Result, run.Stderr)
+			}
+		})
+	}
+}
+
+func TestReviewPolicyChange(t *testing.T) {
+	plain := hostapi.Project{Found: true, Trusted: true, Digest: "plain", Section: json.RawMessage(`{"flow":1}`)}
+	enabled := hostapi.Project{Found: true, Trusted: true, Digest: "enabled", Section: json.RawMessage(reviewSection)}
+	for _, tc := range []struct {
+		name                 string
+		admit, before, after hostapi.Project
+		ok                   bool
+	}{
+		{"ordinary", plain, plain, plain, true}, {"lostQueued", enabled, hostapi.Project{}, hostapi.Project{}, false},
+		{"enabledDuringChecks", plain, plain, enabled, false}, {"removedDuringChecks", enabled, enabled, plain, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, tc.after) }))
+			defer host.Close()
+			t.Setenv("PICODE_URL", host.URL)
+			t.Setenv("PICODE_EXT_TOKEN", "test")
+			run := Run{Kind: "close", Workspace: "w1", Result: json.RawMessage(`{"ok":true}`)}
+			(&server{}).checkReview(&run, startReq{admitted: &tc.admit}, tc.before)
+			if (run.ExitCode == 0) != tc.ok {
+				t.Fatalf("close %+v", run)
+			}
+		})
+	}
+}
+
+func TestBoardReviewHead(t *testing.T) {
+	dir := reviewBranch(t, reviewSection)
+	head := git(t, dir, "rev-parse", "HEAD")
+	t.Setenv("PICODE_EXT_TOKEN", "test")
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/project") {
+			writeJSON(w, hostapi.Project{Found: true, Trusted: true, Section: json.RawMessage(reviewSection)})
+			return
+		}
+		writeJSON(w, map[string]any{})
+	}))
+	defer host.Close()
+	t.Setenv("PICODE_URL", host.URL)
+	ws := pageWorkspace{Workspace: hostapi.Workspace{ID: "w1", Path: dir}, host: hostapi.FromEnv()}
+	s := &server{runs: map[string]*Run{}}
+	result := closeOut{Branch: "feature", Head: head, OK: true, Review: &closeReview{ID: "review_123", Provider: "review", Verdict: "PASS"}}
+	run := &Run{ID: "close", Kind: "close", Branch: "feature", WorkDir: dir, Workspace: "w1", State: "done"}
+	s.runs["close"] = run
+	check := func(closed bool) {
+		t.Helper()
+		run.Result, _ = json.Marshal(result)
+		w := httptest.NewRecorder()
+		s.pageBoard(w, httptest.NewRequest("GET", "/page/board", nil), ws)
+		var b boardOut
+		if json.Unmarshal(w.Body.Bytes(), &b) != nil || len(b.InFlight) != 1 || (b.InFlight[0].Close.Is == "closed") != closed {
+			t.Fatalf("expected closed %v, got %s", closed, w.Body)
+		}
+	}
+	check(true)
+	result.Review = nil
+	check(false)
+	result.Review = &closeReview{ID: "review_123", Provider: "other", Verdict: "PASS"}
+	check(false)
+	result.Review.Provider = "review"
+	run.Workspace = "w2"
+	check(false)
+	run.Workspace = "w1"
+	run.State = "interrupted"
+	check(false)
+	run.State = "done"
+	git(t, dir, "commit", "--allow-empty", "-qm", "B")
+	check(false)
+}

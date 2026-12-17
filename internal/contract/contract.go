@@ -73,6 +73,29 @@ type Docs struct {
 	Books     string `json:"books,omitempty"`
 }
 
+// Review is an explicit, optional request to spend review quota on close.
+// Decoding the value here distinguishes omission from null or an empty object.
+type Review struct {
+	Provider string `json:"provider"`
+	On       string `json:"on"`
+	Require  string `json:"require"`
+}
+
+func (r *Review) UnmarshalJSON(b []byte) error {
+	type fields Review
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var v fields
+	if err := dec.Decode(&v); err != nil {
+		return fmt.Errorf("review: %w", err)
+	}
+	if !namePattern.MatchString(v.Provider) || v.Provider == ID || v.Provider == "off" || v.Provider == "builtin" || v.On != "close" || v.Require != "PASS" {
+		return errors.New(`review needs a provider, "on":"close" and "require":"PASS"`)
+	}
+	*r = Review(v)
+	return nil
+}
+
 // Contract is the parsed section.
 type Contract struct {
 	Flow         int              `json:"flow"`
@@ -84,6 +107,7 @@ type Contract struct {
 	Generated    []Generated      `json:"generated,omitempty"`
 	Docs         Docs             `json:"docs,omitempty"`
 	Modules      []string         `json:"modules,omitempty"`
+	Review       Review           `json:"review,omitempty"`
 	Worktrees    string           `json:"worktrees,omitempty"`
 	BranchPrefix string           `json:"branchPrefix,omitempty"`
 	NoteMaxLines int              `json:"noteMaxLines,omitempty"`
@@ -153,7 +177,7 @@ type Queue struct {
 }
 
 // Modules the engine knows.
-var knownModules = map[string]bool{"handoff": true, "changelog": true, "decisions": true, "books": true, "ui-review": true}
+var knownModules = map[string]bool{"handoff": true, "changelog": true, "decisions": true, "books": true, "ui-review": true, "review": true}
 
 var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 
@@ -381,9 +405,12 @@ func (c *Contract) validate() error {
 			return err
 		}
 	}
+	if c.HasModule("review") && c.Review.Provider == "" {
+		return errors.New("the review module needs a review configuration")
+	}
 	for _, m := range c.Modules {
 		if !knownModules[m] {
-			return fmt.Errorf("modules: %q is unknown (handoff, changelog, decisions, books, ui-review)", m)
+			return fmt.Errorf("modules: %q is unknown (handoff, changelog, decisions, books, ui-review, review)", m)
 		}
 	}
 	if c.HasModule("ui-review") && !c.HasModule("handoff") {
