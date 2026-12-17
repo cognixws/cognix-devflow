@@ -35,7 +35,7 @@ each answer ends with the next step:
 | `agents` | The Dev flow block in `AGENTS.md`: missing, older, current or edited by hand; `write` puts the current one in place, never over a person's edit without `force` |
 
 Skills (`quality-gate`, `handoff-note`, `decision-record`, `decision-table`,
-`failure-review`, `ui-review`, `dev-flow-setup`) ride the launch on the CLIs
+`diagnosing-bugs`, `failure-review`, `ui-review`, `dev-flow-setup`) ride the launch on the CLIs
 that take them; nothing is written to your repository. `quality-gate` ends
 with one independent review: the builder hands the diff and a fixed brief to
 a fresh-context agent that did not write the code, and reports its findings

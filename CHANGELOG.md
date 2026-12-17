@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.0
+
+- Add the `diagnosing-bugs` skill and guide for reproducing failures, isolating causes and proving fixes with the project's checks.
+
 ## 0.16.0
 
 - The bottom dock's tab is now the whole Dev flow page, named "Dev flow", in place of the Queue tab: Board, Queue, Checks and Activity, with the tabs and the workspace on one row that stays put. On a COGNIX[WS] whose dock pages have no Apps tile (card 381), the page's tile goes; the workspace's Dev flow page stays.
