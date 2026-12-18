@@ -16,6 +16,7 @@ import (
 )
 
 type closeReview struct {
+	Note     string `json:"note,omitempty"`
 	BlockP3  bool   `json:"blockP3,omitempty"`
 	Provider string `json:"provider"`
 	ID       string `json:"id,omitempty"`
@@ -131,6 +132,9 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 		record, err := host.ReadCheck(ctx, provider, start.ID)
 		if err != nil || !matches(record) {
 			return errors.New("Could not verify the assigned review for this commit.")
+		}
+		if record.NoTargetRubric {
+			out.Review.Note = "no target rubric"
 		}
 		if record.AttemptsUsed {
 			return hostapi.ErrAttempts

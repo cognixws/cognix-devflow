@@ -185,7 +185,7 @@ test("the dock opens on Board with the tabs and the picker in one row", async ()
     setAttribute() {},
     classList: { toggle() {} },
   };
-  const board = { state: "ready", checks: 2, main: "main", inFlight: [{ branch: "feat/x", path: "/w/x", agent: "Builder", ahead: 1, behind: 0, checks: { is: "passed", text: "Passed" }, close: { is: "owed", text: "Owed" }, land: { is: "", text: "" } }], topics: [], notes: [], hooks: { on: true } };
+  const board = { state: "ready", checks: 2, main: "main", inFlight: [{ branch: "feat/x", path: "/w/x", agent: "Builder", ahead: 1, behind: 0, checks: { is: "passed", text: "Passed" }, close: { is: "closed", text: "Closed", note: "no target rubric" }, land: { is: "", text: "" } }], topics: [], notes: [], hooks: { on: true } };
   const doors = {
     process: { request: async (path) => ({ status: 200, body: JSON.stringify(
       path === "/page/workspaces" ? { workspaces: [workspace, { id: "two", name: "Two" }] } : board
@@ -204,6 +204,7 @@ test("the dock opens on Board with the tabs and the picker in one row", async ()
   listeners.click({ target: { closest: (sel) => sel === "[data-pick]" ? { dataset: { pick: workspace.id } } : null } });
   await new Promise(setImmediate);
   const html = root.innerHTML;
+  assert.match(html, /data-label="Close">.*Closed<\/span><span class="sub">no target rubric<\/span>/);
   assert.match(html, /class="head dock-head"><h1 class="visually-hidden">Dev flow<\/h1><div class="seg" role="tablist"/);
   assert.match(html, /aria-selected="true" data-tab="board">Board/);
   assert.match(html, /data-tab="queue">Queue/);

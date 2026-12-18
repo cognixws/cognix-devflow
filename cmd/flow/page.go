@@ -189,6 +189,7 @@ type rowOut struct {
 
 // state is one column of a row: a word the page maps to a chip, and its text.
 type state struct {
+	Note  string `json:"note,omitempty"`
 	Is    string `json:"is"` // none | running | passed | failed | owed | closed | landing | landed
 	Text  string `json:"text,omitempty"`
 	Title string `json:"title,omitempty"` // what is owed or failed, for a tooltip
@@ -386,6 +387,10 @@ func closeState(run *Run) state {
 	if res.Refused != "" {
 		return state{Is: "failed", Text: "Not closed"}
 	}
+	var note string
+	if res.Review != nil {
+		note = res.Review.Note
+	}
 	owed, fails := 0, 0
 	var what []string
 	for _, f := range res.Findings {
@@ -400,11 +405,11 @@ func closeState(run *Run) state {
 	}
 	switch {
 	case fails > 0 || !allOK(res.Checks):
-		return state{Is: "failed", Text: "Close failed", Title: strings.Join(what, "\n")}
+		return state{Note: note, Is: "failed", Text: "Close failed", Title: strings.Join(what, "\n")}
 	case owed > 0:
-		return state{Is: "owed", Text: strconv.Itoa(owed) + " to write", Title: strings.Join(what, "\n")}
+		return state{Note: note, Is: "owed", Text: strconv.Itoa(owed) + " to write", Title: strings.Join(what, "\n")}
 	}
-	return state{Is: "closed", Text: "Closed"}
+	return state{Note: note, Is: "closed", Text: "Closed"}
 }
 
 // runsByDir indexes the process's runs by checkout, newest first.

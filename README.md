@@ -200,6 +200,8 @@ review attempt.
 | Review running | Dev flow reads the assigned check from COGNIX[WS] until it finishes or the deadline expires. |
 | PASS for the same provider, review ID, Git branch, base and HEAD | Close succeeds after rechecking the trusted project, builder and clean checkout. |
 | P3 alone with full coverage | The builder receives the notes. Close passes unless the project also blocks P3. |
+| The host reports no target rubric | Close and the Board show “no target rubric”. The review verdict still applies. |
+| A stacked change inherits the review limit | The refusal names the branch with the owner decision. |
 | Third unsuccessful sealed review | The owner can waive the requirement for this exact revision, allow one more check or hold. Once the owner decides, run Close again. A waiver records “owner waiver” and leaves the branch unmerged. |
 | FIX or FAIL | Read the builder's findings, commit the correction and close again. |
 | Lost trust, changed checkout, interrupted process or no verifiable verdict | Close stays incomplete. Check the project and close again. |

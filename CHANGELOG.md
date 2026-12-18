@@ -2,6 +2,7 @@
 
 ## 0.20.0
 
+- Show “no target rubric” in Close and on the Board when the host reports missing review rules. Name the original branch when it owns the review decision.
 - Close accepts minor findings by default and honors a stricter trusted `review.blockOn`.
 - Direct the builder to the owner after three unsuccessful attempts. Check a revision-specific owner waiver against the host record.
 - Name the workspace on project trust notices in Needs you. Requires host API 38.

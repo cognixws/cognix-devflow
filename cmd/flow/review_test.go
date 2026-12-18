@@ -62,7 +62,7 @@ func TestReviewClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PICODE_EXT_TOKEN", "test")
-	for _, kind := range []string{"strict", "strictMismatch", "waiver", "movedWaiver", "attempts", "third", "pass", "page", "fix", "fail", "wrongRun", "wrongVersion", "wrongProvider", "wrongBranch", "missing", "multiple", "noGrant", "wrongAgent", "sharedPage", "unsigned", "changedHead", "revoked", "trustLost", "branchRemoval", "branchAddition", "checksFailed", "empty", "restart"} {
+	for _, kind := range []string{"strict", "strictMismatch", "waiver", "movedWaiver", "attempts", "stacked", "noRubric", "third", "pass", "page", "fix", "fail", "wrongRun", "wrongVersion", "wrongProvider", "wrongBranch", "missing", "multiple", "noGrant", "wrongAgent", "sharedPage", "unsigned", "changedHead", "revoked", "trustLost", "branchRemoval", "branchAddition", "checksFailed", "empty", "restart"} {
 		t.Run(kind, func(t *testing.T) {
 			section := reviewSection
 			if strings.HasPrefix(kind, "strict") {
@@ -125,6 +125,11 @@ func TestReviewClose(t *testing.T) {
 					writeJSON(w, map[string]any{"providers": providers})
 				case "/api/ext/v1/checks/review/runs":
 					requests.Add(1)
+					if kind == "stacked" {
+						w.WriteHeader(429)
+						writeJSON(w, map[string]string{"error": hostapi.ErrAttempts.Error() + ` (review branch "feat/original")`})
+						return
+					}
 					if kind == "attempts" {
 						w.WriteHeader(429)
 						return
@@ -149,6 +154,8 @@ func TestReviewClose(t *testing.T) {
 					switch kind {
 					case "strict":
 						record["blockP3"] = true
+					case "noRubric":
+						record["noTargetRubric"] = true
 					case "third":
 						record["verdict"] = "FIX"
 						record["attemptsUsed"] = true
@@ -206,7 +213,27 @@ func TestReviewClose(t *testing.T) {
 			}
 			run := Run{Kind: "close", WorkDir: dir, Workspace: "w1", Agent: req.Agent, Branch: "feature"}
 			(&server{exe: exe}).runCommand(&run, req)
-			success := kind == "pass" || kind == "page" || kind == "waiver" || kind == "strict"
+			if kind == "stacked" && !strings.Contains(string(run.Result), "feat/original") {
+				t.Fatalf("missing source branch: %s", run.Result)
+			}
+			if kind == "noRubric" {
+				var out closeOut
+				if err := json.Unmarshal(run.Result, &out); err != nil {
+					t.Fatal(err)
+				}
+				var text strings.Builder
+				if err := finishClose(&text, out, false, run.ExitCode); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(run.Result), "no target rubric") || !strings.Contains(text.String(), "no target rubric") {
+					t.Fatalf("missing note in close %s %s", run.Result, text.String())
+				}
+				status, _ := json.Marshal(closeState(&run))
+				if !strings.Contains(string(status), "no target rubric") {
+					t.Errorf("Board result: %s", status)
+				}
+			}
+			success := kind == "noRubric" || kind == "pass" || kind == "page" || kind == "waiver" || kind == "strict"
 			if kind == "waiver" && !strings.Contains(string(run.Result), "owner waiver") {
 				t.Fatal(string(run.Result))
 			}

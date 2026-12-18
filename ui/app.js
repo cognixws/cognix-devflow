@@ -155,7 +155,7 @@
             <span class="agent">${r.agent ? esc(r.agent) : '<span class="muted">No agent</span>'}</span>
             <span class="muted">${esc(r.ahead)} ahead${r.behind ? " · " + esc(r.behind) + " behind" : ""}${r.uncommitted ? `<span class="sub">${esc(r.uncommitted)} uncommitted</span>` : ""}</span>
             <span data-label="Checks">${r.stalled ? chip("owed", "Stalled · " + ago(r.lastCommit)) : chip(r.checks.is, r.checks.text)}</span>
-            <span data-label="Close">${chip(r.close.is, r.close.text, r.close.title)}</span>
+            <span data-label="Close">${chip(r.close.is, r.close.text, r.close.title)}${r.close.note ? `<span class="sub">${esc(r.close.note)}</span>` : ""}</span>
             <span data-label="Land">${landChip(r)}</span>
             <span class="row-acts"><button type="button" class="icon" data-act="menu" data-branch="${esc(r.branch)}" aria-haspopup="menu" aria-expanded="${menuFor === r.branch}" aria-label="Actions: ${esc(r.branch)}" title="Actions">${icon("more")}</button>${menuFor === r.branch ? rowMenu(r) : ""}</span>
           </div>`).join("")}

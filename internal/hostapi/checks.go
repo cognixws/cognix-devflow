@@ -5,17 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
 // CheckRun is door U's public record. A requester has no reporting key.
 type CheckRun struct {
-	OwnerWaiver, AttemptsUsed, BlockP3     bool
-	ID, Provider, Revision, State, Verdict string
-	Subject                                struct{ Kind, Ref, Version string }
+	OwnerWaiver, AttemptsUsed, BlockP3, NoTargetRubric bool
+	ID, Provider, Revision, State, Verdict             string
+	Subject                                            struct{ Kind, Ref, Version string }
 }
 
 func (c *Client) Providers(workspace string) ([]string, error) {
@@ -66,6 +68,12 @@ func (c *Client) check(ctx context.Context, method, path string, body []byte, st
 	}
 	defer resp.Body.Close()
 	if method == http.MethodPost && resp.StatusCode == http.StatusTooManyRequests {
+		var why struct{ Error string }
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&why) == nil {
+			if suffix, ok := strings.CutPrefix(why.Error, ErrAttempts.Error()); ok && strings.HasPrefix(suffix, ` (review branch "`) && strings.HasSuffix(suffix, `")`) && !strings.ContainsAny(suffix, "\r\n") {
+				return CheckRun{}, fmt.Errorf("%w%s", ErrAttempts, suffix)
+			}
+		}
 		return CheckRun{}, ErrAttempts
 	}
 	if resp.StatusCode != status {

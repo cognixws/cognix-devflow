@@ -307,6 +307,9 @@ func finishClose(w io.Writer, out closeOut, asJSON bool, code int) error {
 			printChecks(w, out.Checks)
 			if out.Review != nil && out.Review.ID != "" {
 				fmt.Fprintf(w, "Review %s · %s · %s\n", out.Review.ID, out.Review.Verdict, short(out.Head))
+				if out.Review.Note != "" {
+					fmt.Fprintln(w, "Review note · "+out.Review.Note)
+				}
 			}
 			if len(out.Findings) == 0 {
 				fmt.Fprintln(w, "✓ process      notes, debts, rules, records and generated files")
