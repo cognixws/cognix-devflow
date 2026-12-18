@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // CheckRun is door U's public record. A requester has no reporting key.
@@ -25,6 +26,10 @@ func (c *Client) Providers(workspace string) ([]string, error) {
 	err := c.get("/api/ext/v1/checks?workspace="+url.QueryEscape(workspace), &list)
 	return list.Providers, err
 }
+
+// LaunchWait bounds a check request: the host copies the repository
+// before it answers.
+const LaunchWait = 50 * time.Second
 
 var ErrAttempts = errors.New("the 3 sealed attempts on this branch are used up; the owner decides")
 
@@ -55,8 +60,8 @@ func (c *Client) check(ctx context.Context, method, path string, body []byte, st
 		if tr, ok := client.Transport.(*http.Transport); ok {
 			clone := *client
 			transport := tr.Clone()
-			transport.ResponseHeaderTimeout = 50 * time.Second
-			clone.Timeout = 50 * time.Second
+			transport.ResponseHeaderTimeout = LaunchWait
+			clone.Timeout = LaunchWait
 			clone.Transport = transport
 			defer transport.CloseIdleConnections()
 			client = &clone
@@ -77,11 +82,28 @@ func (c *Client) check(ctx context.Context, method, path string, body []byte, st
 		return CheckRun{}, ErrAttempts
 	}
 	if resp.StatusCode != status {
-		return CheckRun{}, ErrStatus{resp.StatusCode, "check unavailable"}
+		return CheckRun{}, ErrStatus{resp.StatusCode, refusal(resp.Body)}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
 	if err != nil || len(data) > 65536 || json.Unmarshal(data, &out) != nil {
 		return CheckRun{}, errors.New("invalid check record")
 	}
 	return out.Run, nil
+}
+
+// refusal reads the host's one-line reason. It is shown to the person, so
+// keep it short and printable; an unreadable body says so.
+func refusal(body io.Reader) string {
+	var why struct{ Error string }
+	if json.NewDecoder(io.LimitReader(body, 4096)).Decode(&why) != nil {
+		return "check unavailable"
+	}
+	msg := strings.Join(strings.FieldsFunc(why.Error, func(r rune) bool { return !unicode.IsPrint(r) || unicode.IsSpace(r) }), " ")
+	if msg == "" {
+		return "check unavailable"
+	}
+	if r := []rune(msg); len(r) > 300 {
+		msg = string(r[:300]) + "…"
+	}
+	return msg
 }

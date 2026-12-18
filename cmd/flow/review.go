@@ -115,7 +115,7 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 		return err
 	}
 	if err != nil {
-		return errors.New("Review could not start. Check the provider, available reviewers and workspace limit.")
+		return reviewStartError(err)
 	}
 	matches := func(record hostapi.CheckRun) bool {
 		return record.BlockP3 == bool(policy.Review.BlockOn) && record.ID == start.ID && record.Provider == provider && record.Revision == out.Head && record.Subject.Kind == "git" && record.Subject.Ref == out.Branch && record.Subject.Version == out.Base+".."+out.Head
@@ -166,6 +166,20 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 		case <-time.After(2 * time.Second):
 		}
 	}
+}
+
+// reviewStartError keeps the host's own reason and status, so a refusal
+// names what to change instead of a list of guesses.
+func reviewStartError(err error) error {
+	var status hostapi.ErrStatus
+	if errors.As(err, &status) {
+		return fmt.Errorf("Review could not start (host %d): %s", status.Code, status.Msg)
+	}
+	var timeout interface{ Timeout() bool }
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		return fmt.Errorf("Review could not start: the host did not answer within %d seconds. Close again; if it repeats, check the daemon.", int(hostapi.LaunchWait.Seconds()))
+	}
+	return fmt.Errorf("Review could not start: %v", err)
 }
 
 // A signed executor names its own agent. A person selecting a checkout on

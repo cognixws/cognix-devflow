@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 	"net/http"
 	"net/http/httptest"
@@ -62,7 +64,7 @@ func TestReviewClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PICODE_EXT_TOKEN", "test")
-	for _, kind := range []string{"strict", "strictMismatch", "waiver", "movedWaiver", "attempts", "stacked", "noRubric", "third", "pass", "page", "fix", "fail", "wrongRun", "wrongVersion", "wrongProvider", "wrongBranch", "missing", "multiple", "noGrant", "wrongAgent", "sharedPage", "unsigned", "changedHead", "revoked", "trustLost", "branchRemoval", "branchAddition", "checksFailed", "empty", "restart"} {
+	for _, kind := range []string{"strict", "strictMismatch", "waiver", "movedWaiver", "attempts", "stacked", "noRubric", "third", "pass", "page", "fix", "fail", "wrongRun", "wrongVersion", "wrongProvider", "wrongBranch", "missing", "multiple", "noGrant", "wrongAgent", "sharedPage", "unsigned", "changedHead", "revoked", "trustLost", "branchRemoval", "branchAddition", "checksFailed", "empty", "restart", "refused", "refusedBare"} {
 		t.Run(kind, func(t *testing.T) {
 			section := reviewSection
 			if strings.HasPrefix(kind, "strict") {
@@ -132,6 +134,15 @@ func TestReviewClose(t *testing.T) {
 					}
 					if kind == "attempts" {
 						w.WriteHeader(429)
+						return
+					}
+					if kind == "refused" {
+						w.WriteHeader(409)
+						writeJSON(w, map[string]string{"error": "No eligible reviewer from another\x1b[31m vendor is available.\n"})
+						return
+					}
+					if kind == "refusedBare" {
+						w.WriteHeader(502)
 						return
 					}
 					var body map[string]any
@@ -237,6 +248,15 @@ func TestReviewClose(t *testing.T) {
 			if kind == "waiver" && !strings.Contains(string(run.Result), "owner waiver") {
 				t.Fatal(string(run.Result))
 			}
+			if want := map[string]string{
+				"refused":     "Review could not start (host 409): No eligible reviewer from another [31m vendor is available.",
+				"refusedBare": "Review could not start (host 502): check unavailable",
+			}[kind]; want != "" {
+				var out closeOut
+				if json.Unmarshal(run.Result, &out) != nil || len(out.Findings) == 0 || out.Findings[len(out.Findings)-1].Message != want {
+					t.Fatalf("want the host's reason %q, got %s", want, run.Result)
+				}
+			}
 			if (kind == "attempts" || kind == "third") && !strings.Contains(string(run.Result), hostapi.ErrAttempts.Error()) {
 				t.Fatal(string(run.Result))
 			}
@@ -328,4 +348,25 @@ func TestBoardReviewHead(t *testing.T) {
 	run.State = "done"
 	git(t, dir, "commit", "--allow-empty", "-qm", "B")
 	check(false)
+}
+
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "deadline" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }
+
+func TestReviewStartError(t *testing.T) {
+	for _, row := range []struct {
+		err  error
+		want string
+	}{
+		{hostapi.ErrStatus{Code: 403, Msg: "Checks require a local builder."}, "Review could not start (host 403): Checks require a local builder."},
+		{fmt.Errorf("post: %w", timeoutErr{}), "Review could not start: the host did not answer within 50 seconds. Close again; if it repeats, check the daemon."},
+		{errors.New("invalid check record"), "Review could not start: invalid check record"},
+	} {
+		if got := reviewStartError(row.err).Error(); got != row.want {
+			t.Errorf("%v: got %q", row.err, got)
+		}
+	}
 }
