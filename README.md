@@ -51,6 +51,8 @@ extension's data folder.
 Check can run on uncommitted changes. Only checks that start and finish
 on the same clean revision can supply a reusable pass. Dev flow also checks
 the checkout between attempts, including after JUnit report cleanup.
+Each run writes its logs and changed paths in its own directory under
+`picode-devflow/logs` in the shared Git directory.
 
 The **Dev flow page** in the workspace has four tabs. **Board**: the
 branches in flight, with a ⋯ menu per branch to run its checks, close it,

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -104,9 +106,20 @@ func TestToolsThroughTheProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/runs", "/runs/" + checkID} {
-		if _, err := call(info, "GET", path, nil, ""); err == nil {
-			t.Errorf("queue token alone could read %s", path)
+	for path, want := range map[string]int{"/runs": http.StatusMethodNotAllowed, "/runs/" + checkID: http.StatusNotFound} {
+		req, err := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d%s", info.Port, path), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Flow-Token", info.Token)
+		resp, err := localProcess.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != want || bytes.Contains(body, []byte(checkID)) {
+			t.Errorf("queue token alone on %s: HTTP %d, want %d without run data, err %v", path, resp.StatusCode, want, err)
 		}
 	}
 	if r := toolCallAs(t, data, dir, "another", "wait", map[string]any{"run": checkID}); !r.IsError || r.Content[0].Text != "not found" {

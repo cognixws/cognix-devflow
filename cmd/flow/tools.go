@@ -43,6 +43,9 @@ type toolResult struct {
 	IsError           bool           `json:"isError,omitempty"`
 }
 
+// COGNIX[WS] caps each JSON tool response at 4 MiB.
+const maxToolOutput = 4 << 20
+
 // toolWait is how long a tool call waits for a run before answering
 // "still running": below the host's 60-second bound on a call.
 var toolWait = 40
@@ -136,6 +139,9 @@ func readServe(dataDir string) (serveInfo, error) {
 }
 
 func processDown(kind string) toolResult {
+	if kind == "wait" {
+		return toolError("Restore the Dev flow background process and retry Wait with the same run ID.")
+	}
 	exe, _ := os.Executable()
 	return toolError(fmt.Sprintf("The Dev flow's background process is not running here, so it cannot run %s for you. Run it in your shell instead: %s %s", kind, exe, kind))
 }
@@ -169,7 +175,13 @@ func call(info serveInfo, method, path string, body any, proof string) (*Run, er
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		b, err := io.ReadAll(io.LimitReader(resp.Body, maxToolOutput+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(b) > maxToolOutput {
+			return nil, fmt.Errorf("Dev flow response exceeded the tool output limit")
+		}
 		return nil, fmt.Errorf("%s", strings.TrimSpace(string(b)))
 	}
 	var run Run

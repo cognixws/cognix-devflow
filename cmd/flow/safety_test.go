@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 )
@@ -34,7 +37,7 @@ func TestWaitUsesOnlyTheAttestedRunAndRequester(t *testing.T) {
 		s.auth(s.start)(w, r)
 		return w
 	}
-	for _, id := range []string{"mine", "other", "foreign", "board", "legacy", "unknown", "../mine", "mine?wait=1"} {
+	for _, id := range []string{"mine", "other", "foreign", "board", "legacy", "unknown", strings.Repeat("é", 33), strings.Repeat("é", 64), "../mine", "mine?wait=1"} {
 		proof := issueProof(claims, map[string]any{"run": id})
 		w := request(proof)
 		if id == "mine" {
@@ -51,7 +54,7 @@ func TestWaitUsesOnlyTheAttestedRunAndRequester(t *testing.T) {
 	}
 	wrong := claims
 	wrong.Kind = "close"
-	for _, p := range []string{"", issueProof(wrong, nil), issueProof(claims, nil), issueProof(claims, map[string]any{"run": "mine", "agent": "a"})} {
+	for _, p := range []string{"", issueProof(wrong, nil), issueProof(claims, nil), issueProof(claims, map[string]any{"run": strings.Repeat("é", 65)}), issueProof(claims, map[string]any{"run": "mine", "agent": "a"})} {
 		if w := request(p); w.Code != 403 {
 			t.Errorf("invalid proof admitted: %d", w.Code)
 		}
@@ -141,5 +144,105 @@ func TestOnlyCleanAttemptsCanRecordPasses(t *testing.T) {
 				t.Errorf("named Land recorded a dirty pass: %s", b)
 			}
 		})
+	}
+}
+
+func TestLongLandRefusalRetainsBlocker(t *testing.T) {
+	var streams []hostapi.WorkStream
+	for i := 0; i < 80; i++ {
+		streams = append(streams, hostapi.WorkStream{AgentID: fmt.Sprintf("builder-%d", i), Creator: "parent"})
+	}
+	streams = append(streams, hostapi.WorkStream{AgentID: "z-reviewer", Creator: "other"})
+	_, refusal := landOwner(streams, "parent", false)
+	if refusal == nil {
+		t.Fatal("admitted mixed creators")
+	}
+	proc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, refusal.Error(), http.StatusConflict)
+	}))
+	defer proc.Close()
+	info := serveInfo{Port: proc.Listener.Addr().(*net.TCPAddr).Port}
+	_, err := call(info, "POST", "/runs", startReq{Kind: "land"}, "")
+	if err == nil || !strings.Contains(err.Error(), "z-reviewer created by other") || strings.Count(err.Error(), " created by ") != len(streams) {
+		t.Fatal("the tool lost agents or creators in the refusal")
+	}
+}
+
+func TestConcurrentCheckPayloadsStayWithTheirRequester(t *testing.T) {
+	root, syncDir := repo(t), t.TempDir()
+	command := fmt.Sprintf(`if test -f first; then
+echo first;
+touch %[1]q/ready;
+until test -f %[1]q/release; do sleep .02; done;
+cat "$FLOW_CHANGED_FILE" > %[1]q/observed;
+else
+echo second;
+fi`, syncDir)
+	section, _ := json.Marshal(map[string]any{"flow": 1, "checks": map[string]any{"unit": map[string]string{"run": strings.ReplaceAll(command, "\n", " ")}}})
+	write(t, root, map[string]string{".picode.json": `{"extensions":{"devflow":` + string(section) + `}}`})
+	git(t, root, "commit", "-qam", "check")
+	tree := func(branch, file string) *session {
+		dir := filepath.Join(t.TempDir(), "linked")
+		git(t, root, "worktree", "add", "-qb", branch, dir)
+		write(t, dir, map[string]string{file: "tracked"})
+		git(t, dir, "add", file)
+		git(t, dir, "commit", "-qm", file)
+		s, err := openSessionIn(dir, true, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	a, b := tree("feat/a-b", "first"), tree("feat-a/b", "second")
+	run := func(s *session) []checkOut { return s.runChecks([]string{"unit"}, false, s.changed) }
+	done := make(chan []checkOut, 1)
+	go func() { done <- run(a) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(syncDir, "ready")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			write(t, syncDir, map[string]string{"release": ""})
+			t.Fatal("first check never signalled", <-done)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	second := run(b)
+	write(t, syncDir, map[string]string{"release": ""})
+	first := <-done
+	got, err := os.ReadFile(filepath.Join(syncDir, "observed"))
+	if err != nil || string(got) != "first\n" {
+		t.Errorf("first check read %q, error %v", got, err)
+	}
+	if len(first) != 1 || len(second) != 1 || !first[0].OK || !second[0].OK {
+		t.Fatalf("checks did not finish: %+v, %+v", first, second)
+	}
+	if first[0].LogPath == second[0].LogPath ||
+		!strings.HasSuffix(strings.TrimSpace(first[0].Tail), "\nfirst") ||
+		!strings.HasSuffix(strings.TrimSpace(second[0].Tail), "\nsecond") {
+		t.Fatalf("concurrent checks shared output: first=%+v, second=%+v", first, second)
+	}
+}
+
+func TestWaitWithoutProcess(t *testing.T) {
+	r := toolCall(t, t.TempDir(), t.TempDir(), "wait", map[string]any{"run": "mine"})
+	if !r.IsError || !strings.Contains(r.Content[0].Text, "background process") || !strings.Contains(r.Content[0].Text, "same run ID") || strings.Contains(r.Content[0].Text, "shell") {
+		t.Fatalf("Wait needs a real recovery path: %+v", r)
+	}
+}
+
+func TestOversizeLandRefusalPrioritizesBlocker(t *testing.T) {
+	streams := []hostapi.WorkStream{
+		{AgentID: "a", AgentName: strings.Repeat("&", 1<<20), Creator: "parent"},
+		{AgentID: "z-reviewer", Creator: "other"},
+	}
+	_, err := landOwner(streams, "parent", false)
+	if err == nil {
+		t.Fatal("admitted mixed creators")
+	}
+	raw, _ := json.Marshal(toolError(err.Error()))
+	if len(raw) > 4<<20 || !strings.Contains(err.Error(), "z-reviewer created by other") || !strings.Contains(err.Error(), "1 more") {
+		t.Fatalf("lost blocker or exceeded output budget: %d bytes", len(raw))
 	}
 }

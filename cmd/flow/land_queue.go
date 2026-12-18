@@ -214,32 +214,49 @@ func landOwner(streams []hostapi.WorkStream, caller string, person bool) (string
 	var owner string
 	for _, stream := range streams {
 		if stream.Creator != caller {
-			return "", namedLandRefusal(streams)
+			return "", namedLandRefusal(streams, caller)
 		}
 		if owner == "" || stream.AgentID < owner {
 			owner = stream.AgentID
 		}
 	}
 	if !person && (caller == "" || owner == "") {
-		return "", namedLandRefusal(streams)
+		return "", namedLandRefusal(streams, caller)
 	}
 	return owner, nil
 }
 
-func namedLandRefusal(streams []hostapi.WorkStream) error {
+func namedLandRefusal(streams []hostapi.WorkStream, caller string) error {
 	const rule = "only the creator of every active agent on the branch can land it by name"
 	if len(streams) == 0 {
 		return errors.New(rule + ". There is no active agent on this branch. Ask the workspace owner to land it.")
 	}
-	var agents []string
+	var blockers, others []string
 	for _, stream := range streams {
 		label := stream.AgentID
 		if stream.AgentName != "" {
 			label = fmt.Sprintf("%s (%s)", stream.AgentName, stream.AgentID)
 		}
-		agents = append(agents, label+" created by "+or(stream.Creator, "the person"))
+		label += " created by " + or(stream.Creator, "the person")
+		if stream.Creator != caller {
+			blockers = append(blockers, label)
+		} else {
+			others = append(others, label)
+		}
 	}
-	sort.Strings(agents)
+	sort.Strings(blockers)
+	sort.Strings(others)
+	agents := append(blockers, others...)
+	// Reserve the JSON envelope, rule and omission notice. Count escaped
+	// names so even a long roster fits the host's output budget.
+	remaining := maxToolOutput - 1024
+	for i, label := range agents {
+		encoded, _ := json.Marshal(label)
+		remaining -= len(encoded)
+		if remaining < 0 {
+			return fmt.Errorf("%s. %s. %d more omitted due to the tool output limit.", rule, strings.Join(agents[:i], ". "), len(agents)-i)
+		}
+	}
 	return errors.New(rule + ". " + strings.Join(agents, ". "))
 }
 

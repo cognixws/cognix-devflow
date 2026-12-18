@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"sort"
+	"unicode/utf8"
 
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 )
@@ -31,7 +32,7 @@ func verifiedStart(ctx context.Context, kind, proof string) (startReq, error) {
 	}
 	if kind == "wait" {
 		id, ok := args["run"].(string)
-		if !ok || len(args) != 1 || id == "" || len(id) > 64 {
+		if !ok || len(args) != 1 || id == "" || utf8.RuneCountInString(id) > 64 {
 			return startReq{}, refused
 		}
 		req.waitID = id

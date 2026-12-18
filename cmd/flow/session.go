@@ -138,9 +138,7 @@ func (s *session) runChecks(names []string, allowReuse bool, changed []string) [
 	if s.c.Quarantine != "" {
 		quar = runner.ParseQuarantine(filepath.Join(s.repo.Root, s.c.Quarantine))
 	}
-	listFile := filepath.Join(s.dataDir(), "changed-"+s.slug()+".txt")
-	_ = os.MkdirAll(s.dataDir(), 0o755)
-	_ = os.WriteFile(listFile, []byte(strings.Join(changed, "\n")+"\n"), 0o644)
+	var runDir string
 	var out []checkOut
 	for _, name := range names {
 		ch, ok := s.command(name)
@@ -170,15 +168,21 @@ func (s *session) runChecks(names []string, allowReuse bool, changed []string) [
 			out = append(out, checkOut{Result: runner.Result{Name: name, Tail: err.Error()}})
 			continue
 		}
+		if runDir == "" {
+			runDir, err = s.checkFiles(changed)
+			if err != nil {
+				return append(out, checkOut{Result: runner.Result{Name: name, Tail: err.Error()}})
+			}
+		}
 		timeout := 45 * time.Minute
 		if ch.TimeoutMin > 0 {
 			timeout = time.Duration(ch.TimeoutMin) * time.Minute
 		}
 		res := runner.Run(context.Background(), runner.Spec{
 			Name: name, Command: cmdline, Dir: s.repo.Root, ObserveCheckout: s.observeCheckout,
-			LogPath: filepath.Join(s.dataDir(), "logs", s.slug(), name+".log"),
+			LogPath: filepath.Join(runDir, name+".log"),
 			JUnit:   ch.JUnit, Timeout: timeout, Quarantine: quar,
-			Env: []string{"FLOW_BASE=" + s.base, "FLOW_HEAD=" + s.head, "FLOW_CHANGED_FILE=" + listFile},
+			Env: []string{"FLOW_BASE=" + s.base, "FLOW_HEAD=" + s.head, "FLOW_CHANGED_FILE=" + filepath.Join(runDir, "changed.txt")},
 		})
 		s.observeCheckout()
 		if res.OK && key != "" && !s.changedDuringChecks {
@@ -190,6 +194,23 @@ func (s *session) runChecks(names []string, allowReuse bool, changed []string) [
 		out = append(out, checkOut{Result: res})
 	}
 	return out
+}
+
+// Concurrent invocations can share a checkout or a branch slug. Their
+// logs and changed-path inputs must belong to the same run as the result.
+func (s *session) checkFiles(changed []string) (string, error) {
+	parent, err := filepath.Abs(filepath.Join(s.dataDir(), "logs", s.slug()))
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(parent, "run-")
+	if err != nil {
+		return "", err
+	}
+	return dir, os.WriteFile(filepath.Join(dir, "changed.txt"), []byte(strings.Join(changed, "\n")+"\n"), 0o600)
 }
 
 // expand fills {affected} with the output of the check's affected command,
