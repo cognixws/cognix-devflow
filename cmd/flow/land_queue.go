@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/cognixws/cognix-devflow/internal/contract"
@@ -213,16 +214,33 @@ func landOwner(streams []hostapi.WorkStream, caller string, person bool) (string
 	var owner string
 	for _, stream := range streams {
 		if stream.Creator != caller {
-			return "", errors.New("only the creator of every active agent on the branch can land it by name")
+			return "", namedLandRefusal(streams)
 		}
 		if owner == "" || stream.AgentID < owner {
 			owner = stream.AgentID
 		}
 	}
 	if !person && (caller == "" || owner == "") {
-		return "", errors.New("only the creator of every active agent on the branch can land it by name")
+		return "", namedLandRefusal(streams)
 	}
 	return owner, nil
+}
+
+func namedLandRefusal(streams []hostapi.WorkStream) error {
+	const rule = "only the creator of every active agent on the branch can land it by name"
+	if len(streams) == 0 {
+		return errors.New(rule + ". There is no active agent on this branch. Ask the workspace owner to land it.")
+	}
+	var agents []string
+	for _, stream := range streams {
+		label := stream.AgentID
+		if stream.AgentName != "" {
+			label = fmt.Sprintf("%s (%s)", stream.AgentName, stream.AgentID)
+		}
+		agents = append(agents, label+" created by "+or(stream.Creator, "the person"))
+	}
+	sort.Strings(agents)
+	return errors.New(rule + ". " + strings.Join(agents, ". "))
 }
 
 func notifyLand(ctx context.Context, host *hostapi.Client, run *Run) string {

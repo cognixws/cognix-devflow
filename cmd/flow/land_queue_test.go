@@ -264,7 +264,11 @@ echo "smoke landed $1"
 	wait := func(id string) toolResult {
 		t.Helper()
 		for i := 0; i < 10; i++ {
-			r := toolCall(t, data, own, "wait", map[string]any{"run": id})
+			caller := "a1"
+			if id == runID(third) {
+				caller = "self"
+			}
+			r := toolCallAs(t, data, own, caller, "wait", map[string]any{"run": id})
 			if r.StructuredContent["state"] != "running" {
 				return r
 			}
@@ -335,8 +339,14 @@ echo "smoke landed $1"
 	if err := json.NewDecoder(resp.Body).Decode(&person); err != nil || resp.StatusCode != 200 || person.ID == "" {
 		t.Fatalf("person land: %d %v %+v", resp.StatusCode, err, person)
 	}
-	if r := wait(person.ID); r.IsError || !strings.Contains(resultText(r), "smoke landed feat/green") {
-		t.Fatal(r)
+	if r := wait(person.ID); !r.IsError || resultText(r) != "not found" {
+		t.Fatal("agent could read person run", r)
+	}
+	if r, err := call(info, "POST", "/runs", startReq{Kind: "wait"}, ""); err == nil || r != nil {
+		t.Fatal("unsigned wait")
+	}
+	if err := waitForPersonLand(data, person.ID); err != nil {
+		t.Fatal(err)
 	}
 	order, err := os.ReadFile(filepath.Join(tmp, "order"))
 	want := fmt.Sprintf("feat/own %s\nfeat/red %s\nfeat/self-red %s\nfeat/pass %s\nfeat/green %s\n", dir, red, dir, pass, green)
@@ -479,7 +489,7 @@ func TestLandStartErrorAndRestart(t *testing.T) {
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/runs/"+snapshot.ID+"?wait=5", nil)
 	req.SetPathValue("id", snapshot.ID)
-	s.get(w, req)
+	s.waitForRun(w, req, snapshot.ID, "", "", time.Now())
 	var run Run
 	if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil || run.State != "done" || run.ExitCode != 1 || !strings.Contains(run.Stderr, dir) {
 		t.Fatalf("missing command start error: %v %+v", err, run)
@@ -727,7 +737,11 @@ echo "$1"
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest("GET", "/runs/"+id+"?wait=5", nil)
 		req.SetPathValue("id", id)
-		s.get(w, req)
+		if id == independent.ID {
+			s.waitForRun(w, req, id, "a2", "w2", time.Now())
+		} else {
+			s.waitForRun(w, req, id, "a1", "w1", time.Now())
+		}
 		var run Run
 		if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil || run.State != "done" || run.ExitCode != 0 {
 			t.Fatalf("run did not finish: %+v %v", run, err)
@@ -772,4 +786,21 @@ echo "$1"
 	for i := 0; i < 2; i++ {
 		awaitLand(t, receipts)
 	}
+}
+
+func waitForPersonLand(data, id string) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		raw, err := os.ReadFile(filepath.Join(data, "runs", id+".json"))
+		var run Run
+		if err == nil && json.Unmarshal(raw, &run) == nil && run.State == "done" {
+			result := runResult(&run)
+			if result.IsError || !strings.Contains(result.Content[0].Text, "smoke landed feat/green") {
+				return fmt.Errorf("person land failed: %+v", result)
+			}
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return fmt.Errorf("person land timed out")
 }

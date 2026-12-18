@@ -35,6 +35,8 @@ type session struct {
 	dirty    []string
 	changed  []string // base..head
 	selected scope.Selection
+
+	changedDuringChecks bool
 }
 
 func repoRoot(dir string) (string, error) {
@@ -113,9 +115,24 @@ type checkOut struct {
 	Skipped string `json:"skipped,omitempty"`
 }
 
+// Once an attempt saw different content, even a retry that restores the
+// files cannot prove the original revision passed. Check may still run on
+// a dirty checkout, but it can neither use nor publish a shared pass.
+func (s *session) observeCheckout() {
+	if len(s.dirty) != 0 || s.changedDuringChecks {
+		return
+	}
+	head, err := s.repo.Head()
+	if err != nil || head != s.head || s.repo.Branch() != s.branch {
+		s.changedDuringChecks = true
+		return
+	}
+	dirty, err := s.repo.Uncommitted()
+	s.changedDuringChecks = err != nil || len(dirty) != 0
+}
+
 // runChecks runs names in order. Reuse applies only to a clean checkout.
 func (s *session) runChecks(names []string, allowReuse bool, changed []string) []checkOut {
-	clean := len(s.dirty) == 0
 	store := reuse.Open(s.repo.CommonDir)
 	quar := map[string]bool{}
 	if s.c.Quarantine != "" {
@@ -132,7 +149,8 @@ func (s *session) runChecks(names []string, allowReuse bool, changed []string) [
 			continue
 		}
 		var key string
-		if clean {
+		s.observeCheckout()
+		if len(s.dirty) == 0 && !s.changedDuringChecks {
 			var patterns []string
 			if name != "full" {
 				patterns = ch.When
@@ -157,12 +175,13 @@ func (s *session) runChecks(names []string, allowReuse bool, changed []string) [
 			timeout = time.Duration(ch.TimeoutMin) * time.Minute
 		}
 		res := runner.Run(context.Background(), runner.Spec{
-			Name: name, Command: cmdline, Dir: s.repo.Root,
+			Name: name, Command: cmdline, Dir: s.repo.Root, ObserveCheckout: s.observeCheckout,
 			LogPath: filepath.Join(s.dataDir(), "logs", s.slug(), name+".log"),
 			JUnit:   ch.JUnit, Timeout: timeout, Quarantine: quar,
 			Env: []string{"FLOW_BASE=" + s.base, "FLOW_HEAD=" + s.head, "FLOW_CHANGED_FILE=" + listFile},
 		})
-		if res.OK && key != "" {
+		s.observeCheckout()
+		if res.OK && key != "" && !s.changedDuringChecks {
 			_ = store.Record(reuse.Stamp{Key: key, Check: name, Rev: s.head, At: time.Now().UTC()})
 		}
 		if len(res.Flaky) > 0 {

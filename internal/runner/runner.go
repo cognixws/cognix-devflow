@@ -33,6 +33,8 @@ type Spec struct {
 	Env        []string
 	NoRetry    bool
 	Quarantine map[string]bool // test names that do not fail the check
+
+	ObserveCheckout func() // after report cleanup and between attempts
 }
 
 // Result is what happened.
@@ -71,6 +73,9 @@ func Run(ctx context.Context, s Spec) Result {
 	ok, timedOut := once(ctx, s, log, 1)
 	first := failedTests(s)
 	if !ok && !timedOut && !s.NoRetry {
+		if s.ObserveCheckout != nil {
+			s.ObserveCheckout()
+		}
 		res.Retried = true
 		fmt.Fprintf(log, "\n--- flow: %s failed; running it once more ---\n", s.Name)
 		ok, timedOut = once(ctx, s, log, 2)
@@ -111,6 +116,9 @@ func once(ctx context.Context, s Spec, log io.Writer, attempt int) (ok, timedOut
 				_ = os.Remove(f)
 			}
 		}
+	}
+	if s.ObserveCheckout != nil {
+		s.ObserveCheckout()
 	}
 	cctx, cancel := context.WithTimeout(ctx, s.Timeout)
 	defer cancel()

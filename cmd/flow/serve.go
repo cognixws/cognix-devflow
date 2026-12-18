@@ -17,7 +17,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +30,7 @@ import (
 // Run is one long command the background process ran for an agent or a
 // person: check, close or land in a checkout.
 type Run struct {
-	person       bool            // a person and an unsigned queue request cannot share a pending close
+	person       bool            // only the requester may share a pending run
 	ID           string          `json:"id"`
 	Kind         string          `json:"kind"`
 	WorkDir      string          `json:"workDir"`
@@ -108,8 +107,6 @@ func cmdServe(args []string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "flow serve on 127.0.0.1:%d\n", info.Port)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /runs", s.auth(s.start))
-	mux.HandleFunc("GET /runs/{id}", s.auth(s.get))
-	mux.HandleFunc("GET /runs", s.auth(s.list))
 	mux.HandleFunc("GET /page/workspaces", s.pageWorkspaces)
 	mux.HandleFunc("GET /page/board", s.page(s.pageBoard))
 	mux.HandleFunc("GET /page/checks", s.page(s.pageChecks))
@@ -172,11 +169,12 @@ type startReq struct {
 	WorkDir        string   `json:"workDir"`
 	Kind           string   `json:"kind"`
 	Args           []string `json:"args"`
-	Agent          string   `json:"agent,omitempty"` // the agent that asked, for a land through the core
+	Agent          string   `json:"agent,omitempty"` // the verified requester
 	Workspace      string   `json:"workspace,omitempty"`
 	Branch         string   `json:"branch,omitempty"`
 	RequestID      string   `json:"-"`
 	proof          string
+	waitID         string
 	admitted       *hostapi.Project
 	person         bool
 	repository     string
@@ -185,20 +183,20 @@ type startReq struct {
 }
 
 func (s *server) start(w http.ResponseWriter, r *http.Request) {
-	var req startReq
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || !runKinds[req.Kind] {
-		http.Error(w, "need kind check, close or land", http.StatusBadRequest)
+	started := time.Now()
+	var body struct{ Kind string }
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil || !runKinds[body.Kind] && body.Kind != "wait" {
+		http.Error(w, "need kind check, close, land or wait", http.StatusBadRequest)
 		return
 	}
-	if req.Kind == "close" || req.Kind == "land" {
-		verified, err := verifiedStart(r.Context(), req.Kind, r.Header.Get(proofHeader))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusForbidden)
-			return
-		}
-		req = verified
-	} else {
-		req.Agent = ""
+	req, err := verifiedStart(r.Context(), body.Kind, r.Header.Get(proofHeader))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	if req.Kind == "wait" {
+		s.waitForRun(w, r, req.waitID, req.Agent, req.Workspace, started)
+		return
 	}
 	if !filepath.IsAbs(req.WorkDir) {
 		http.Error(w, "need an absolute workDir", http.StatusBadRequest)
@@ -232,7 +230,22 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, s.startRun(req))
+	// Admission and waiting share one request so the proof is consumed once.
+	if r.Context().Err() != nil || time.Since(started) >= 45*time.Second {
+		http.Error(w, "admission took too long; no run started", http.StatusRequestTimeout)
+		return
+	}
+	run := s.startRun(req)
+	if run.Agent != req.Agent || run.Workspace != req.Workspace || run.person {
+		// Preserve deduplication without returning another caller's run ID.
+		http.Error(w, "another "+req.Kind+" is already pending for this checkout", http.StatusConflict)
+		return
+	}
+	if req.Kind != "land" && r.URL.Query().Get("wait") != "" {
+		s.waitForRun(w, r, run.ID, req.Agent, req.Workspace, started)
+		return
+	}
+	writeJSON(w, run)
 }
 
 // startRun starts a run or returns a snapshot of an equivalent pending run.
@@ -400,48 +413,30 @@ func (s *server) finishRun(run *Run, done chan struct{}, repository string, fini
 	}
 }
 
-func (s *server) get(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
+func (s *server) waitForRun(w http.ResponseWriter, r *http.Request, id, agent, workspace string, started time.Time) {
 	wait, _ := strconv.Atoi(r.URL.Query().Get("wait"))
-	if wait > 50 {
-		wait = 50
-	}
+	// Admission and the wait share one request. Keep the executor's
+	// response margin even when the host was slow to verify ownership.
+	remaining := time.Duration(min(40, max(0, wait)))*time.Second - time.Since(started)
 	s.mu.Lock()
 	run, ok := s.runs[id]
+	ok = ok && !run.person && run.Agent == agent && run.Workspace == workspace
 	done := s.done[id]
 	s.mu.Unlock()
 	if !ok {
-		http.Error(w, "no such run", http.StatusNotFound)
+		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	if done != nil && wait > 0 {
+	if done != nil && remaining > 0 {
 		select {
 		case <-done:
-		case <-time.After(time.Duration(wait) * time.Second):
+		case <-time.After(remaining):
 		case <-r.Context().Done():
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	writeJSON(w, run)
-}
-
-func (s *server) list(w http.ResponseWriter, r *http.Request) {
-	dir := r.URL.Query().Get("workDir")
-	s.mu.Lock()
-	out := []*Run{}
-	for _, x := range s.runs {
-		if dir == "" || x.WorkDir == dir {
-			snapshot := *x
-			out = append(out, &snapshot)
-		}
-	}
-	s.mu.Unlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.After(out[j].StartedAt) })
-	if len(out) > 50 {
-		out = out[:50]
-	}
-	writeJSON(w, out)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

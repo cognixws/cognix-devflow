@@ -434,5 +434,9 @@ func gateOnTarget(s *session, tc *contract.Contract, src string) (string, string
 			return "check " + r.Name + " failed under " + src + "; fix it, close again and land", r.Tail, logPath
 		}
 	}
+	gate.observeCheckout()
+	if gate.changedDuringChecks {
+		return "The checkout changed during checks. Verify your changes and close again.", "", ""
+	}
 	return "", "", ""
 }

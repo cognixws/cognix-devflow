@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -65,7 +66,6 @@ func TestCloseCallerProof(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /runs", s.auth(s.start))
-	mux.HandleFunc("GET /runs/{id}", s.auth(s.get))
 	proc := httptest.NewServer(mux)
 	defer proc.Close()
 	port, _ := strconv.Atoi(strings.Split(proc.URL, ":")[2])
@@ -91,7 +91,8 @@ func TestCloseCallerProof(t *testing.T) {
 	if _, err := call(info, "POST", "/runs", req, valid); err == nil {
 		t.Error("replay")
 	}
-	recorded, err := call(info, "GET", "/runs/"+admitted.ID+"?wait=5", nil, "")
+	req.Kind = "wait"
+	recorded, err := call(info, "POST", "/runs?wait=5", req, issueProof(req, map[string]any{"run": admitted.ID}))
 	if err != nil || recorded.State != "done" {
 		t.Fatal(err)
 	}
@@ -106,5 +107,23 @@ func TestCloseReviewTrustNotice(t *testing.T) {
 	current, _ := contract.Parse([]byte(reviewSection))
 	if got := describeTrustChanges(old, current); !strings.Contains(got, "quota") {
 		t.Fatal(got)
+	}
+}
+
+func TestCheckCallerProof(t *testing.T) {
+	host := httptest.NewServer(http.HandlerFunc(verifyProof))
+	defer host.Close()
+	t.Setenv("PICODE_URL", host.URL)
+	t.Setenv("PICODE_EXT_TOKEN", "test")
+	req := startReq{Agent: "a", Workspace: "w", Kind: "check", WorkDir: t.TempDir(), RequestID: "check"}
+	proof := issueProof(req, map[string]any{"only": "unit", "full": true})
+	verified, err := verifiedStart(context.Background(), "check", proof)
+	if err != nil || verified.WorkDir != req.WorkDir || verified.Agent != req.Agent || verified.Workspace != req.Workspace || strings.Join(verified.Args, " ") != "--full --only=unit" {
+		t.Fatalf("wrong requester or flags: %+v %v", verified, err)
+	}
+	for _, bad := range []string{"", proof, issueProof(req, map[string]any{"branch": "topic"}), issueProof(req, map[string]any{"only": true}), issueProof(req, map[string]any{"full": "yes"})} {
+		if _, err := verifiedStart(context.Background(), "check", bad); err == nil {
+			t.Fatal("invalid Check proof accepted")
+		}
 	}
 }

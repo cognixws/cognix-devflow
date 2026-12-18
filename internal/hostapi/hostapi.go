@@ -187,6 +187,7 @@ func (c *Client) Agents(id string) ([]Agent, error) {
 
 // WorkStream identifies an agent on a branch in an activated workspace.
 type WorkStream struct {
+	AgentName   string `json:"agentName"`
 	WorkspaceID string `json:"workspaceId"`
 	Branch      string `json:"branch"`
 	AgentID     string `json:"agentId"`

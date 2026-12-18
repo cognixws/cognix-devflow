@@ -35,7 +35,8 @@ func Open(commonDir string) *Store {
 // Key builds the stamp key.
 func Key(check, command, contractDigest, contentKey string) string {
 	h := sha256.New()
-	for _, s := range []string{check, command, contractDigest, contentKey} {
+	// Retire older stamps made without checking the checkout between attempts.
+	for _, s := range []string{"verified-checkout-v1", check, command, contractDigest, contentKey} {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
 	}

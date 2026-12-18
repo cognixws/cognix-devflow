@@ -9,7 +9,7 @@ The engine never calls `go`, `npm` or `pytest` on its own: your project says
 which commands are its checks and which paths make each one run. Everything
 else is the same for every repository.
 
-Status: **0.18** — the `flow` engine, the agent side (tools for the eight
+Status: **0.19.0** — the `flow` engine, the agent side (tools for the eight
 agent CLIs, craft skills, the background process) and the **Dev flow**
 workspace page (Board, Queue, Checks, Activity), with "Set up with an agent" for a
 repository that has no contract yet, and **git protection** per clone
@@ -28,7 +28,7 @@ each answer ends with the next step:
 | `check` | The checks this change needs, or `full=true`; waits up to 40 s, else returns a run id |
 | `close` | Checks (reusing passes), the project's rules, what is owed and any required review. Use `strict=true` before landing. |
 | `land` | Land your checkout, or pass `branch` to land a branch when you created every active agent on it. Both start with checks selected by the trusted target contract. |
-| `wait` | Keep waiting for a run that answered "still running" |
+| `wait` | Keep waiting for your own run in this workspace |
 | `debt` | Add a debt to a topic file, or mark one paid |
 | `adr` | Seed a decision record with the next free number |
 | `guide` | A craft guide's text, for CLIs that load no skills at launch |
@@ -47,6 +47,10 @@ MySQL); setup offers it only when the repository holds a database, and never
 adds the check by itself. Long runs happen in the extension's background process
 (`flow serve`), one per checkout at a time, two at once; results stay in the
 extension's data folder.
+
+Check can run on uncommitted changes. Only checks that start and finish
+on the same clean revision can supply a reusable pass. Dev flow also checks
+the checkout between attempts, including after JUnit report cleanup.
 
 The **Dev flow page** in the workspace has four tabs. **Board**: the
 branches in flight, with a ⋯ menu per branch to run its checks, close it,
@@ -153,12 +157,14 @@ summary’s size limit. Dedupe records survive a Dev flow restart.
 | API 30 or later and missing, different or repeated marker | 403 before workspace lookup or action |
 | Host identity request fails | 502 before the action |
 
-Dev flow 0.18 requires host API 35 or later. The **Close** and **Land**
-agent tools send a one-use caller proof to the background process.
-The daemon verifies it and returns the agent, workspace, checkout, tool
-and arguments. A queue token alone cannot identify an agent. A process
-with unrestricted access to the same operating system account can still
-interfere with other processes or steal a live credential.
+Dev flow 0.19.0 requires host API 35 or later. The **Check**, **Close**,
+**Land** and **Wait** agent tools send a one-use caller proof to the
+background process. The daemon verifies it and returns the agent,
+workspace, checkout, tool and arguments. Wait returns `not found` for
+unknown runs and runs requested by another agent or workspace. A queue
+token alone cannot identify an agent. A process with unrestricted access
+to the same operating system account can still interfere with other
+processes or steal a live credential.
 
 ### Require a review at Close
 

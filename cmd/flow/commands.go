@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -236,7 +237,11 @@ func cmdClose(args []string, w io.Writer) error {
 		Commits: []string{}, ChangedFiles: nonNil(s.changed), Selection: s.selected, Checks: []checkOut{}, Findings: []validate.Finding{}, TopicsTouched: []string{}}
 	switch {
 	case s.branch == "" || s.branch == s.c.Main:
-		out.Refused = fmt.Sprintf("close runs on a change's branch, not on %s", or(s.branch, "a detached HEAD"))
+		dir, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		out.Refused = fmt.Sprintf("on %s, switch to a branch in your registered folder %s", or(s.branch, "a detached HEAD"), dir)
 	case len(s.dirty) > 0:
 		out.Refused = fmt.Sprintf("%d uncommitted path(s): commit or discard them first", len(s.dirty))
 	case s.ahead == 0:
@@ -248,6 +253,11 @@ func cmdClose(args []string, w io.Writer) error {
 	}
 	out.Commits, _ = s.repo.Log(s.base, s.head)
 	out.Checks = s.runChecks(s.selected.Checks, true, s.changed)
+	if s.changedDuringChecks {
+		out.Refused = "The checkout changed during checks. Verify your changes and close again."
+		out.Next = out.Refused
+		return finishClose(w, out, *asJSON, 1)
+	}
 	findings, err := s.findings(true)
 	if err != nil {
 		return err

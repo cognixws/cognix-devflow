@@ -69,19 +69,8 @@ func cmdToolsExec(stdin io.Reader, stdout io.Writer) error {
 	switch req.Tool {
 	case "status":
 		return writeTool(stdout, local(func(w io.Writer) error { return cmdStatus(nil, w) }, func(w io.Writer) error { return cmdStatus([]string{"--json"}, w) }))
-	case "check":
-		var args []string
-		if boolean("full") {
-			args = append(args, "--full")
-		}
-		if o := str("only"); o != "" {
-			args = append(args, "--only="+o)
-		}
-		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: "check", WorkDir: dir, Workspace: req.Context.Workspace, Args: args}))
-	case "close", "land":
+	case "check", "close", "land", "wait":
 		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: req.Tool, proof: req.CallerProof}))
-	case "wait":
-		return writeTool(stdout, waitRun(req.Context.DataDir, str("run")))
 	case "debt":
 		args := []string{"--topic=" + str("topic")}
 		if boolean("pay") {
@@ -192,29 +181,11 @@ func submitRun(dataDir string, request startReq) toolResult {
 	if err != nil {
 		return processDown(request.Kind)
 	}
-	run, err := call(info, "POST", "/runs", request, request.proof)
-	if err != nil {
-		return toolError(err.Error())
+	path := "/runs"
+	if request.Kind != "land" {
+		path += "?wait=" + strconv.Itoa(toolWait)
 	}
-	if request.Kind == "land" {
-		return runResult(run)
-	}
-	run, err = call(info, "GET", "/runs/"+run.ID+"?wait="+strconv.Itoa(toolWait), nil, "")
-	if err != nil {
-		return toolError(err.Error())
-	}
-	return runResult(run)
-}
-
-func waitRun(dataDir, id string) toolResult {
-	if id == "" {
-		return toolError("Name the run to wait for (the id a check, close or land call returned).")
-	}
-	info, err := readServe(dataDir)
-	if err != nil {
-		return processDown("that run")
-	}
-	run, err := call(info, "GET", "/runs/"+id+"?wait="+strconv.Itoa(toolWait), nil, "")
+	run, err := call(info, "POST", path, request, request.proof)
 	if err != nil {
 		return toolError(err.Error())
 	}

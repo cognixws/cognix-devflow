@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"sort"
 
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 )
 
 const proofHeader = "X-Flow-Caller-Proof"
 
-// Only the daemon can authorize a quota-bearing close or a land. A queue
+// Only the daemon can attest to a tool call. A queue
 // token lets the executor reach this process, never name a caller (ADR-0439).
 func verifiedStart(ctx context.Context, kind, proof string) (startReq, error) {
 	refused := errors.New("use the " + kind + " tool in COGNIX[WS] with a fresh caller proof")
@@ -28,6 +29,14 @@ func verifiedStart(ctx context.Context, kind, proof string) (startReq, error) {
 	if json.Unmarshal(c.Arguments, &args) != nil || args == nil {
 		return startReq{}, refused
 	}
+	if kind == "wait" {
+		id, ok := args["run"].(string)
+		if !ok || len(args) != 1 || id == "" || len(id) > 64 {
+			return startReq{}, refused
+		}
+		req.waitID = id
+		return req, nil
+	}
 	for key, value := range args {
 		switch {
 		case kind == "land" && key == "branch":
@@ -36,17 +45,26 @@ func verifiedStart(ctx context.Context, kind, proof string) (startReq, error) {
 				return startReq{}, refused
 			}
 			req.Branch = branch
-		case kind == "close" && key == "strict":
-			strict, ok := value.(bool)
+		case kind == "check" && key == "only":
+			only, ok := value.(string)
 			if !ok {
 				return startReq{}, refused
 			}
-			if strict {
-				req.Args = []string{"--strict"}
+			if only != "" {
+				req.Args = append(req.Args, "--only="+only)
+			}
+		case kind == "close" && key == "strict", kind == "check" && key == "full":
+			enabled, ok := value.(bool)
+			if !ok {
+				return startReq{}, refused
+			}
+			if enabled {
+				req.Args = append(req.Args, "--"+key)
 			}
 		default:
 			return startReq{}, refused
 		}
 	}
+	sort.Strings(req.Args)
 	return req, nil
 }

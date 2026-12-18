@@ -96,6 +96,25 @@ func TestToolsThroughTheProcess(t *testing.T) {
 	if r.IsError || !strings.Contains(r.Content[0].Text, "✓ unit") {
 		t.Fatalf("check: %+v", r)
 	}
+	checkID, ok := r.StructuredContent["run"].(string)
+	if !ok || checkID == "" {
+		t.Fatal("Check returned no run ID", r)
+	}
+	info, err := readServe(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/runs", "/runs/" + checkID} {
+		if _, err := call(info, "GET", path, nil, ""); err == nil {
+			t.Errorf("queue token alone could read %s", path)
+		}
+	}
+	if r := toolCallAs(t, data, dir, "another", "wait", map[string]any{"run": checkID}); !r.IsError || r.Content[0].Text != "not found" {
+		t.Errorf("other agent read Check: %+v", r)
+	}
+	if r := toolCall(t, data, dir, "wait", map[string]any{"run": checkID}); r.IsError || !strings.Contains(r.Content[0].Text, "✓ unit") {
+		t.Errorf("requester could not read Check: %+v", r)
+	}
 	r = toolCall(t, data, dir, "close", map[string]any{})
 	if r.IsError || !strings.Contains(r.Content[0].Text, "no handoff note") || r.StructuredContent["run"] == nil {
 		t.Fatalf("close: %+v", r)
@@ -125,6 +144,19 @@ func TestToolsThroughTheProcess(t *testing.T) {
 }
 
 func TestStillRunningAnswersWithTheRun(t *testing.T) {
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/ext/v1/tool-caller/verify":
+			verifyProof(w, r)
+		case "/api/ext/v1/workspaces/w1/project":
+			writeJSON(w, hostapi.Project{Found: true, Trusted: true})
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer host.Close()
+	t.Setenv("PICODE_URL", host.URL)
+	t.Setenv("PICODE_EXT_TOKEN", "test")
 	t.Setenv("FLOW_TEST_AS_CLI", "1")
 	old := toolWait
 	toolWait = 1
@@ -149,6 +181,9 @@ func TestStillRunningAnswersWithTheRun(t *testing.T) {
 	id, _ := r.StructuredContent["run"].(string)
 	if r.IsError || id == "" || !strings.Contains(r.Content[0].Text, "Still running") {
 		t.Fatalf("%+v", r)
+	}
+	if got := toolCallAs(t, data, dir, "other", "check", map[string]any{}); !got.IsError || got.StructuredContent["run"] != nil {
+		t.Errorf("another agent joined pending Check: %+v", got)
 	}
 	toolWait = 10
 	r = toolCall(t, data, dir, "wait", map[string]any{"run": id})
