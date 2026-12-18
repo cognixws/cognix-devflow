@@ -37,8 +37,10 @@ each answer ends with the next step:
 Skills (`quality-gate`, `handoff-note`, `decision-record`, `decision-table`,
 `diagnosing-bugs`, `failure-review`, `ui-review`, `dev-flow-setup`) ride the launch on the CLIs
 that take them; nothing is written to your repository. `quality-gate` ends
-with one independent review: the builder hands the diff and a fixed brief to
-a fresh-context agent that did not write the code, and reports its findings
+with one independent review: with `extensions.devflow.review` set, it is
+the close tool's review provider, reported verbatim with its run id;
+without it, the builder hands the diff and a fixed brief to a
+fresh-context agent that did not write the code, and reports its findings
 verbatim. `ui-review` captures every state once at the surface's primary
 width and theme, and both themes at each width only for layout-distinct
 states, and runs COGNIX[WS]'s page audit (`browser` verb `audit`) on each. One more is optional: `query-cost` teaches an agent to give a
