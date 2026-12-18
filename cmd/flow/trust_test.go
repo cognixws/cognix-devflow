@@ -39,7 +39,7 @@ func TestTrustReviewThroughTools(t *testing.T) {
 		case "/api/ext/v1/me":
 			writeJSON(w, hostapi.Identity{PublicURL: "https://picode.test"})
 		case "/api/ext/v1/workspaces":
-			writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: dir, ExtensionOn: true}, {ID: "w2", Path: dir, ExtensionOn: true}}})
+			writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Name: "QA", Path: dir, ExtensionOn: true}, {ID: "w2", Path: dir, ExtensionOn: true}}})
 		case "/api/ext/v1/work/streams":
 			writeJSON(w, map[string]any{"streams": []hostapi.WorkStream{{WorkspaceID: "w1", Branch: branch, AgentID: "a1"}}})
 		case "/api/ext/v1/workspaces/w1/project", "/api/ext/v1/workspaces/w2/project":
@@ -97,7 +97,7 @@ func TestTrustReviewThroughTools(t *testing.T) {
 		t.Fatalf("same workspace and digest: %v", snapshot)
 	}
 	item := snapshot[0]
-	if item["type"] != "project-trust" || item["title"] != trustReviewTitle || item["workspaceId"] != "w1" {
+	if item["type"] != "project-trust" || item["title"] != trustReviewTitle+" · QA" || item["workspaceId"] != "w1" {
 		t.Fatalf("wrong Inbox item: %v", item)
 	}
 	const link = "[Open workspace Settings › Scripts](#/workspaces/w1/settings?section=scripts)"

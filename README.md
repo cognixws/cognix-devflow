@@ -184,7 +184,7 @@ The default `blockOn` is `["P0","P1","P2"]`. To block minor findings too,
 set `"blockOn":["P0","P1","P2","P3"]` inside `review`, then review and
 trust the change in Settings → Scripts. Omitting a required severity,
 adding another value or repeating one is an error. Dev flow files project
-trust notices in **Needs you**. Only Trust in Settings grants trust.
+trust notices in **Needs you** and names the workspace in each title when available. Only Trust in Settings grants trust.
 
 Use the installed provider's ID. Each attempt can use model quota. The
 person can start Close on the Board for a worktree with one builder. The

@@ -41,7 +41,7 @@ func trustRefusalText(ref string) string {
 	if ref != "" {
 		where = "on " + ref
 	}
-	return "the Dev flow contract " + where + " is not trusted. Review .picode.json in the workspace's Settings › Scripts"
+	return "The Dev flow contract " + where + " is not trusted. Review .picode.json in the workspace's Settings › Scripts"
 }
 
 func (s *server) checkWorkspaceTrust(workspace string) error {
@@ -113,11 +113,16 @@ func (s *server) reportTrustRefusal(err error) error {
 	if host == nil {
 		return err
 	}
+	title := trustReviewTitle
 	link := "#/workspaces/" + url.PathEscape(refusal.workspace) + "/settings?section=scripts"
 	body := "[Open workspace Settings › Scripts](" + link + ")\n\n" + trustRefusalText(reviewRef(refusal.ref)) + "."
 	oldBytes, _ := os.ReadFile(filepath.Join(dir, "last-trusted.json"))
 	old, _ := contract.Parse(oldBytes)
 	if ws, wsErr := host.Workspace(refusal.workspace); wsErr == nil {
+		// The phone opens this notice without its workspace row.
+		if name := strings.Join(strings.Fields(ws.Name), " "); name != "" {
+			title += " · " + clipTrustText(name, 100)
+		}
 		if old == nil && refusal.ref == "" {
 			// The edit may be in the worktree while the committed target is
 			// still trusted. The Host API verifies that before we use it.
@@ -135,7 +140,7 @@ func (s *server) reportTrustRefusal(err error) error {
 		body += "\n\n" + describeTrustChanges(old, current)
 	}
 
-	if postErr := host.PostTrust(context.Background(), refusal.workspace, trustReviewTitle, body); postErr != nil {
+	if postErr := host.PostTrust(context.Background(), refusal.workspace, title, body); postErr != nil {
 		log.Printf("file Dev flow Inbox review: %v", postErr)
 		return fmt.Errorf("%w. Could not file %q in your Inbox", err, trustReviewTitle)
 	}
