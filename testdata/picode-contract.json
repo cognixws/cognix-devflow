@@ -18,6 +18,6 @@
     "meta": { "run": "make hooks-check docs-living", "when": ["docs/**", "*.md"] }
   },
   "full": "make ci",
-  "everything": ["go.mod", "go.sum", "Makefile", ".github/**", ".githooks/**", "scripts/ci-scope.mjs", "scripts/ci-scoped.sh", "scripts/hooks-*"],
+  "everything": ["design/cognix-ws/**", "go.mod", "go.sum", "Makefile", ".github/**", ".githooks/**", "scripts/ci-scope.mjs", "scripts/ci-scoped.sh", "scripts/hooks-*"],
   "modules": ["handoff", "changelog", "decisions", "books"]
 }
