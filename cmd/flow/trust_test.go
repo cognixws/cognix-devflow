@@ -100,8 +100,11 @@ func TestTrustReviewThroughTools(t *testing.T) {
 	if item["title"] != trustReviewTitle || item["workspaceId"] != "w1" {
 		t.Fatalf("wrong Inbox item: %v", item)
 	}
+	const link = "[Open workspace Settings › Scripts](#/workspaces/w1/settings?section=scripts)"
+	if !strings.HasPrefix(item["body"], link+"\n\n") || strings.Contains(item["body"], "https://picode.test") {
+		t.Errorf("Inbox link must stay in the app: %s", item["body"])
+	}
 	for _, want := range []string{
-		"https://picode.test/#/workspaces/w1/settings?section=scripts",
 		`Land command changed from "old {branch}" to "new {branch}"`,
 		`Check "test" changed from "old test" to "new test"`,
 		`Check "gone" changed from "old lint" to no command`, `Check "lint" changed from no command to "new lint"`, `Check "when" also has changes to its check settings`,

@@ -5,3 +5,4 @@
 - Close on the target branch points to the registered folder. When the
   creator rule blocks a named Land, the refusal lists active agents and
   their creators.
+- The Inbox link to review a workspace’s scripts stays in the app.

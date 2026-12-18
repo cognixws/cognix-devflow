@@ -113,8 +113,7 @@ func (s *server) reportTrustRefusal(err error) error {
 	if host == nil {
 		return err
 	}
-	identity, _ := host.Identity()
-	link := strings.TrimRight(identity.PublicURL, "/") + "/#/workspaces/" + url.PathEscape(refusal.workspace) + "/settings?section=scripts"
+	link := "#/workspaces/" + url.PathEscape(refusal.workspace) + "/settings?section=scripts"
 	body := "[Open workspace Settings › Scripts](" + link + ")\n\n" + trustRefusalText(reviewRef(refusal.ref)) + "."
 	oldBytes, _ := os.ReadFile(filepath.Join(dir, "last-trusted.json"))
 	old, _ := contract.Parse(oldBytes)
