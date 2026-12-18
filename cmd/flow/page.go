@@ -369,7 +369,7 @@ func reviewState(run *Run, tree worktree, provider string, dirty bool) state {
 		return current
 	}
 	if dirty || run.State != "done" || run.ExitCode != 0 || !out.OK || out.Review == nil ||
-		out.Review.Provider != provider || !checkID.MatchString(out.Review.ID) || out.Review.Verdict != "PASS" {
+		out.Review.Provider != provider || !checkID.MatchString(out.Review.ID) || out.Review.Verdict != "PASS" && out.Review.Verdict != "owner waiver" {
 		return state{Is: "none"}
 	}
 	return current

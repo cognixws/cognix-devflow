@@ -97,7 +97,7 @@ func TestTrustReviewThroughTools(t *testing.T) {
 		t.Fatalf("same workspace and digest: %v", snapshot)
 	}
 	item := snapshot[0]
-	if item["title"] != trustReviewTitle || item["workspaceId"] != "w1" {
+	if item["type"] != "project-trust" || item["title"] != trustReviewTitle || item["workspaceId"] != "w1" {
 		t.Fatalf("wrong Inbox item: %v", item)
 	}
 	const link = "[Open workspace Settings › Scripts](#/workspaces/w1/settings?section=scripts)"
@@ -284,5 +284,20 @@ func TestTrustReviewBoundsInboxPayload(t *testing.T) {
 	wire, err := json.Marshal(map[string]string{"workspaceId": "w1", "title": trustReviewTitle, "body": body})
 	if err != nil || len(wire) >= 64<<10 {
 		t.Fatalf("Inbox request has %d bytes, err %v", len(wire), err)
+	}
+}
+
+func TestTrustSeverity(t *testing.T) {
+	strict := strings.Replace(reviewSection, `"require":"PASS"`, `"require":"PASS","blockOn":["P0","P1","P2","P3"]`, 1)
+	old, err := contract.Parse([]byte(reviewSection))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := contract.Parse([]byte(strict))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := describeTrustChanges(old, next); !strings.Contains(got, "P3 findings will block Close") {
+		t.Fatal(got)
 	}
 }

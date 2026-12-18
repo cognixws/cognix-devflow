@@ -135,7 +135,7 @@ func (s *server) reportTrustRefusal(err error) error {
 		body += "\n\n" + describeTrustChanges(old, current)
 	}
 
-	if postErr := host.PostInbox(context.Background(), refusal.workspace, trustReviewTitle, body); postErr != nil {
+	if postErr := host.PostTrust(context.Background(), refusal.workspace, trustReviewTitle, body); postErr != nil {
 		log.Printf("file Dev flow Inbox review: %v", postErr)
 		return fmt.Errorf("%w. Could not file %q in your Inbox", err, trustReviewTitle)
 	}
@@ -178,6 +178,13 @@ func describeTrustChanges(old, current *contract.Contract) string {
 		}
 	}
 
+	if old.Review.BlockOn != current.Review.BlockOn {
+		if current.Review.BlockOn {
+			changes = append(changes, "P3 findings will block Close.")
+		} else {
+			changes = append(changes, "P3 findings will become notes.")
+		}
+	}
 	if old.Review != current.Review {
 		if current.Review.Provider == "" {
 			changes = append(changes, "Close will stop requiring a review.")

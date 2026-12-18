@@ -8,10 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 // CheckRun is door U's public record. A requester has no reporting key.
 type CheckRun struct {
+	OwnerWaiver, AttemptsUsed, BlockP3     bool
 	ID, Provider, Revision, State, Verdict string
 	Subject                                struct{ Kind, Ref, Version string }
 }
@@ -22,8 +24,14 @@ func (c *Client) Providers(workspace string) ([]string, error) {
 	return list.Providers, err
 }
 
-func (c *Client) RequestCheck(provider, agent, revision string) (CheckRun, error) {
-	body, _ := json.Marshal(map[string]string{"agentId": agent, "revision": revision})
+var ErrAttempts = errors.New("the 3 sealed attempts on this branch are used up; the owner decides")
+
+func (c *Client) RequestCheck(provider, agent, revision string, strict bool) (CheckRun, error) {
+	request := map[string]any{"agentId": agent, "revision": revision}
+	if strict {
+		request["blockP3"] = true
+	}
+	body, _ := json.Marshal(request)
 	return c.check(context.Background(), http.MethodPost, url.PathEscape(provider)+"/runs", body, http.StatusCreated)
 }
 
@@ -39,11 +47,27 @@ func (c *Client) check(ctx context.Context, method, path string, body []byte, st
 	}
 	req.Header.Set("X-PiCode-Extension-Token", c.token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
+	client := c.http
+	// Only launch waits for the repository copy.
+	if method == http.MethodPost {
+		if tr, ok := client.Transport.(*http.Transport); ok {
+			clone := *client
+			transport := tr.Clone()
+			transport.ResponseHeaderTimeout = 50 * time.Second
+			clone.Timeout = 50 * time.Second
+			clone.Transport = transport
+			defer transport.CloseIdleConnections()
+			client = &clone
+		}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return CheckRun{}, err
 	}
 	defer resp.Body.Close()
+	if method == http.MethodPost && resp.StatusCode == http.StatusTooManyRequests {
+		return CheckRun{}, ErrAttempts
+	}
 	if resp.StatusCode != status {
 		return CheckRun{}, ErrStatus{resp.StatusCode, "check unavailable"}
 	}

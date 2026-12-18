@@ -29,8 +29,8 @@ func TestReviewPermission(t *testing.T) {
 		Permissions []string
 	}
 	b, err := os.ReadFile("../../picode-extension.json")
-	if err != nil || json.Unmarshal(b, &m) != nil || m.APIVersion < 35 {
-		t.Fatal("review needs checks API 35")
+	if err != nil || json.Unmarshal(b, &m) != nil || m.APIVersion < 38 {
+		t.Fatal("review needs checks API 38")
 	}
 	count := 0
 	for _, p := range m.Permissions {
@@ -62,9 +62,12 @@ func TestReviewClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PICODE_EXT_TOKEN", "test")
-	for _, kind := range []string{"pass", "page", "fix", "fail", "wrongRun", "wrongVersion", "wrongProvider", "wrongBranch", "missing", "multiple", "noGrant", "wrongAgent", "sharedPage", "unsigned", "changedHead", "revoked", "trustLost", "branchRemoval", "branchAddition", "checksFailed", "empty", "restart"} {
+	for _, kind := range []string{"strict", "strictMismatch", "waiver", "movedWaiver", "attempts", "third", "pass", "page", "fix", "fail", "wrongRun", "wrongVersion", "wrongProvider", "wrongBranch", "missing", "multiple", "noGrant", "wrongAgent", "sharedPage", "unsigned", "changedHead", "revoked", "trustLost", "branchRemoval", "branchAddition", "checksFailed", "empty", "restart"} {
 		t.Run(kind, func(t *testing.T) {
 			section := reviewSection
+			if strings.HasPrefix(kind, "strict") {
+				section = strings.Replace(section, `"require":"PASS"`, `"require":"PASS","blockOn":["P0","P1","P2","P3"]`, 1)
+			}
 			if kind == "branchRemoval" {
 				section = `{"flow":1,"full":"true"}`
 			}
@@ -83,6 +86,9 @@ func TestReviewClose(t *testing.T) {
 				case "/api/ext/v1/workspaces/w1/project":
 					trusted := kind != "trustLost" || reads.Load() == 0
 					sec := reviewSection
+					if kind == "strict" {
+						sec = section
+					}
 					if kind == "branchAddition" {
 						sec = `{"flow":1,"full":"true"}`
 					}
@@ -119,8 +125,17 @@ func TestReviewClose(t *testing.T) {
 					writeJSON(w, map[string]any{"providers": providers})
 				case "/api/ext/v1/checks/review/runs":
 					requests.Add(1)
-					var body map[string]string
-					if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil || body["agentId"] != "a1" || body["revision"] != head || len(body) != 2 {
+					if kind == "attempts" {
+						w.WriteHeader(429)
+						return
+					}
+					var body map[string]any
+					fields := 2
+					if kind == "strict" {
+						fields++
+						record["blockP3"] = true
+					}
+					if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil || body["agentId"] != "a1" || body["revision"] != head || len(body) != fields || kind == "strict" && body["blockP3"] != true {
 						t.Error("wrong assignment", body)
 					}
 					// Even an immediate PASS on POST must be checked against the record.
@@ -132,6 +147,17 @@ func TestReviewClose(t *testing.T) {
 					}
 					n := reads.Add(1)
 					switch kind {
+					case "strict":
+						record["blockP3"] = true
+					case "third":
+						record["verdict"] = "FIX"
+						record["attemptsUsed"] = true
+					case "waiver", "movedWaiver":
+						record["verdict"] = "FIX"
+						record["ownerWaiver"] = true
+						if kind == "movedWaiver" {
+							git(t, dir, "commit", "--allow-empty", "-qm", "changed")
+						}
 					case "pass":
 						if n == 1 {
 							record["state"] = "running"
@@ -180,14 +206,20 @@ func TestReviewClose(t *testing.T) {
 			}
 			run := Run{Kind: "close", WorkDir: dir, Workspace: "w1", Agent: req.Agent, Branch: "feature"}
 			(&server{exe: exe}).runCommand(&run, req)
-			success := kind == "pass" || kind == "page"
+			success := kind == "pass" || kind == "page" || kind == "waiver" || kind == "strict"
+			if kind == "waiver" && !strings.Contains(string(run.Result), "owner waiver") {
+				t.Fatal(string(run.Result))
+			}
+			if (kind == "attempts" || kind == "third") && !strings.Contains(string(run.Result), hostapi.ErrAttempts.Error()) {
+				t.Fatal(string(run.Result))
+			}
 			var result closeOut
 			if (run.ExitCode == 0) != success || success && (json.Unmarshal(run.Result, &result) != nil || !result.OK || reads.Load() == 0 || closeState(&run).Is != "closed") || !success && closeState(&run).Is == "closed" {
 				t.Fatalf("code=%d result=%s error=%s", run.ExitCode, run.Result, run.Stderr)
 			}
 			want := int32(1)
 			switch kind {
-			case "missing", "multiple", "noGrant", "wrongAgent", "sharedPage", "unsigned", "branchRemoval", "branchAddition", "checksFailed":
+			case "strictMismatch", "missing", "multiple", "noGrant", "wrongAgent", "sharedPage", "unsigned", "branchRemoval", "branchAddition", "checksFailed":
 				want = 0
 			}
 			if requests.Load() != want {

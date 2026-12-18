@@ -208,6 +208,10 @@ func (c *Client) SendMessage(ctx context.Context, to, text string) error {
 	return c.send(ctx, "/api/ext/v1/messages", map[string]string{"to": to, "text": text})
 }
 
+func (c *Client) PostTrust(ctx context.Context, workspace, title, body string) error {
+	return c.send(ctx, "/api/ext/v1/inbox", map[string]string{"workspaceId": workspace, "title": title, "body": body, "type": "project-trust"})
+}
+
 func (c *Client) PostInbox(ctx context.Context, workspace, title, body string) error {
 	return c.send(ctx, "/api/ext/v1/inbox", map[string]string{"workspaceId": workspace, "title": title, "body": body})
 }

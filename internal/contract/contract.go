@@ -76,9 +76,40 @@ type Docs struct {
 // Review is an explicit, optional request to spend review quota on close.
 // Decoding the value here distinguishes omission from null or an empty object.
 type Review struct {
-	Provider string `json:"provider"`
-	On       string `json:"on"`
-	Require  string `json:"require"`
+	BlockOn  Blocking `json:"blockOn,omitempty"`
+	Provider string   `json:"provider"`
+	On       string   `json:"on"`
+	Require  string   `json:"require"`
+}
+
+// Blocking is comparable so the worktree and the trusted project must
+// agree on the policy, regardless of the order of the severities.
+type Blocking bool
+
+func (b *Blocking) UnmarshalJSON(raw []byte) error {
+	var values []string
+	seen := map[string]bool{}
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return err
+	}
+	for _, v := range values {
+		if seen[v] || v != "P0" && v != "P1" && v != "P2" && v != "P3" {
+			return errors.New("blockOn accepts P0 through P3 once each")
+		}
+		seen[v] = true
+	}
+	if !seen["P0"] || !seen["P1"] || !seen["P2"] {
+		return errors.New("blockOn must include P0, P1 and P2")
+	}
+	*b = Blocking(seen["P3"])
+	return nil
+}
+
+func (b Blocking) MarshalJSON() ([]byte, error) {
+	if b {
+		return []byte(`["P0","P1","P2","P3"]`), nil
+	}
+	return []byte(`["P0","P1","P2"]`), nil
 }
 
 func (r *Review) UnmarshalJSON(b []byte) error {

@@ -62,6 +62,9 @@ func (s *server) checkReview(run *Run, req startReq, project hostapi.Project) {
 		run.ExitCode = 1
 		out.Findings = append(out.Findings, validate.Finding{Level: validate.Fail, Code: "review", Message: err.Error()})
 		out.Next = "Resolve the review issue and close again."
+		if errors.Is(err, hostapi.ErrAttempts) {
+			out.Next = "Wait for the owner’s Inbox decision."
+		}
 	case countLevel(out.Findings, validate.Owed) > 0:
 		run.ExitCode = 0
 		out.Next = "write what is owed (below), commit, then land"
@@ -105,12 +108,15 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 	if err != nil {
 		return err
 	}
-	start, err := host.RequestCheck(provider, builder, out.Head)
+	start, err := host.RequestCheck(provider, builder, out.Head, bool(policy.Review.BlockOn))
+	if errors.Is(err, hostapi.ErrAttempts) {
+		return err
+	}
 	if err != nil {
 		return errors.New("Review could not start. Check the provider, available reviewers and workspace limit.")
 	}
 	matches := func(record hostapi.CheckRun) bool {
-		return record.ID == start.ID && record.Provider == provider && record.Revision == out.Head && record.Subject.Kind == "git" && record.Subject.Ref == out.Branch && record.Subject.Version == out.Base+".."+out.Head
+		return record.BlockP3 == bool(policy.Review.BlockOn) && record.ID == start.ID && record.Provider == provider && record.Revision == out.Head && record.Subject.Kind == "git" && record.Subject.Ref == out.Branch && record.Subject.Version == out.Base+".."+out.Head
 	}
 	if !checkID.MatchString(start.ID) || !matches(start) {
 		return errors.New("The review assignment does not match this change.")
@@ -124,7 +130,10 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 		if err != nil || !matches(record) {
 			return errors.New("Could not verify the assigned review for this commit.")
 		}
-		if record.State == "done" && record.Verdict == "PASS" {
+		if record.AttemptsUsed {
+			return hostapi.ErrAttempts
+		}
+		if record.State == "done" && record.Verdict == "PASS" || record.OwnerWaiver && record.State != "running" {
 			now, err := verify()
 			if err != nil {
 				return err
@@ -133,6 +142,9 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 				return errors.New("The builder changed during review.")
 			}
 			out.Review.Verdict = "PASS"
+			if record.OwnerWaiver {
+				out.Review.Verdict = "owner waiver"
+			}
 			return nil
 		}
 		if record.State != "running" || record.Verdict != "" {

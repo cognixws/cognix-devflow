@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.0
+
+- Close accepts minor findings by default and honors a stricter trusted `review.blockOn`.
+- Direct the builder to the owner after three unsuccessful attempts. Check a revision-specific owner waiver against the host record.
+- File project trust notices in Needs you. Requires host API 38.
+
 ## 0.18.0
 
 - Require a recorded PASS at the current Git commit by adding `review` to

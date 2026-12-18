@@ -9,7 +9,7 @@ The engine never calls `go`, `npm` or `pytest` on its own: your project says
 which commands are its checks and which paths make each one run. Everything
 else is the same for every repository.
 
-Status: **0.19.0** — the `flow` engine, the agent side (tools for the eight
+Status: **0.20.0** — the `flow` engine, the agent side (tools for the eight
 agent CLIs, craft skills, the background process) and the **Dev flow**
 workspace page (Board, Queue, Checks, Activity), with "Set up with an agent" for a
 repository that has no contract yet, and **git protection** per clone
@@ -159,7 +159,7 @@ summary’s size limit. Dedupe records survive a Dev flow restart.
 | API 30 or later and missing, different or repeated marker | 403 before workspace lookup or action |
 | Host identity request fails | 502 before the action |
 
-Dev flow 0.19.0 requires host API 35 or later. The **Check**, **Close**,
+Dev flow 0.20.0 requires host API 38 or later. The **Check**, **Close**,
 **Land** and **Wait** agent tools send a one-use caller proof to the
 background process. The daemon verifies it and returns the agent,
 workspace, checkout, tool and arguments. Wait returns `not found` for
@@ -180,6 +180,12 @@ in **Settings → Scripts**.
 "review": {"provider": "review", "on": "close", "require": "PASS"}
 ```
 
+The default `blockOn` is `["P0","P1","P2"]`. To block minor findings too,
+set `"blockOn":["P0","P1","P2","P3"]` inside `review`, then review and
+trust the change in Settings → Scripts. Omitting a required severity,
+adding another value or repeating one is an error. Dev flow files project
+trust notices in **Needs you**. Only Trust in Settings grants trust.
+
 Use the installed provider's ID. Each attempt can use model quota. The
 person can start Close on the Board for a worktree with one builder. The
 agent's Close tool uses its own checkout. After 40 seconds, use **wait**
@@ -193,6 +199,8 @@ review attempt.
 | Provider absent or more than one provider enabled | Install and enable just the configured provider. |
 | Review running | Dev flow reads the assigned check from COGNIX[WS] until it finishes or the deadline expires. |
 | PASS for the same provider, review ID, Git branch, base and HEAD | Close succeeds after rechecking the trusted project, builder and clean checkout. |
+| P3 alone with full coverage | The builder receives the notes. Close passes unless the project also blocks P3. |
+| Third unsuccessful sealed review | The owner can waive the requirement for this exact revision, allow one more check or hold. Once the owner decides, run Close again. A waiver records “owner waiver” and leaves the branch unmerged. |
 | FIX or FAIL | Read the builder's findings, commit the correction and close again. |
 | Lost trust, changed checkout, interrupted process or no verifiable verdict | Close stays incomplete. Check the project and close again. |
 | Standalone CLI with review configured | Run Close through the COGNIX[WS] tool or Board. |

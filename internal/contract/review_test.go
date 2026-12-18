@@ -24,3 +24,17 @@ func TestReviewContract(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewBlockOn(t *testing.T) {
+	for _, tc := range []struct {
+		v  string
+		ok bool
+	}{
+		{`["P0","P1","P2"]`, true}, {`["P3","P0","P1","P2"]`, true},
+		{`["P0","P1","P2","P4"]`, false}, {`["P1","P2"]`, false}, {`["P0","P1","P2","P2"]`, false}, {`null`, false}, {`[]`, false},
+	} {
+		if _, err := Parse([]byte(`{"flow":1,"review":{"provider":"review","on":"close","require":"PASS","blockOn":` + tc.v + `}}`)); (err == nil) != tc.ok {
+			t.Errorf("%s %v", tc.v, err)
+		}
+	}
+}
