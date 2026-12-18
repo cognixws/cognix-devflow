@@ -16,6 +16,7 @@ import (
 )
 
 type closeReview struct {
+	BlockP3  bool   `json:"blockP3,omitempty"`
 	Provider string `json:"provider"`
 	ID       string `json:"id,omitempty"`
 	Verdict  string `json:"verdict,omitempty"`
@@ -122,6 +123,7 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 		return errors.New("The review assignment does not match this change.")
 	}
 	out.Review.ID = start.ID
+	out.Review.BlockP3 = bool(policy.Review.BlockOn)
 	// Always read the record, even when the start response included a verdict.
 	ctx, cancel := context.WithTimeout(context.Background(), 21*time.Minute)
 	defer cancel()

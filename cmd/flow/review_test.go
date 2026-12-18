@@ -283,6 +283,11 @@ func TestBoardReviewHead(t *testing.T) {
 		}
 	}
 	check(true)
+	result.Review.BlockP3 = true
+	check(false)
+	result.Review.BlockP3 = false
+	result.Review.Verdict = "owner waiver"
+	check(true)
 	result.Review = nil
 	check(false)
 	result.Review = &closeReview{ID: "review_123", Provider: "other", Verdict: "PASS"}
