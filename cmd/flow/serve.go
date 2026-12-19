@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,11 @@ import (
 // Run is one long command the background process ran for an agent or a
 // person: check, close or land in a checkout.
 type Run struct {
+	owners map[string]string // branch recipients for this live batch only
+
+	Branches  []string   `json:"branches,omitempty"`
+	QueueInfo *queueInfo `json:"queueInfo,omitempty"` // response only
+
 	person       bool            // only the requester may share a pending run
 	ID           string          `json:"id"`
 	Kind         string          `json:"kind"`
@@ -166,6 +172,10 @@ func (s *server) auth(h http.HandlerFunc) http.HandlerFunc {
 }
 
 type startReq struct {
+	target   string
+	branches []string
+	members  []startReq
+
 	WorkDir        string   `json:"workDir"`
 	Kind           string   `json:"kind"`
 	Args           []string `json:"args"`
@@ -185,13 +195,17 @@ type startReq struct {
 func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	var body struct{ Kind string }
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil || !runKinds[body.Kind] && body.Kind != "wait" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil || !runKinds[body.Kind] && body.Kind != "wait" && body.Kind != "status" {
 		http.Error(w, "need kind check, close, land or wait", http.StatusBadRequest)
 		return
 	}
 	req, err := verifiedStart(r.Context(), body.Kind, r.Header.Get(proofHeader))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	if req.Kind == "status" {
+		writeJSON(w, Run{QueueInfo: s.discover(req.WorkDir, req.Workspace)})
 		return
 	}
 	if req.Kind == "wait" {
@@ -225,8 +239,16 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 		req.admitted = &project
 	}
 	if req.Kind == "land" {
-		if err := s.prepareLand(&req); err != nil {
+		if err := s.prepareRequest(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+	}
+	var info *queueInfo
+	if req.Kind == "land" {
+		info = s.discover(req.WorkDir, req.Workspace)
+		if len(req.members) > 1 && (info == nil || len(req.members) > info.BatchMax) {
+			http.Error(w, "The trusted project queue cannot accept this batch size.", http.StatusConflict)
 			return
 		}
 	}
@@ -236,6 +258,16 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run := s.startRun(req)
+	if req.Kind == "land" {
+		if req.resolvedBranch != run.Branch || !slices.Equal(req.branches, run.Branches) {
+			http.Error(w, "a requested branch is already queued", http.StatusConflict)
+			return
+		}
+		run.QueueInfo = info
+		if info != nil {
+			info.Ready = slices.DeleteFunc(info.Ready, func(b string) bool { return slices.Contains(run.landNames(), b) })
+		}
+	}
 	if run.Agent != req.Agent || run.Workspace != req.Workspace || run.person {
 		// Preserve deduplication without returning another caller's run ID.
 		http.Error(w, "another "+req.Kind+" is already pending for this checkout", http.StatusConflict)
@@ -257,7 +289,7 @@ func (s *server) startRun(req startReq) *Run {
 	s.mu.Lock()
 	if req.Kind == "land" {
 		for _, pending := range s.lands[req.repository] {
-			if pending.Branch == branch {
+			if slices.Contains(pending.landNames(), branch) || slices.ContainsFunc(req.branches, func(b string) bool { return slices.Contains(pending.landNames(), b) }) {
 				snapshot := *pending
 				s.mu.Unlock()
 				return &snapshot
@@ -272,7 +304,13 @@ func (s *server) startRun(req startReq) *Run {
 		}
 	}
 	id := time.Now().UTC().Format("20060102T150405") + "-" + randHex(3)
-	run := &Run{person: req.person, ID: id, Kind: req.Kind, WorkDir: req.WorkDir, Branch: branch, Args: append([]string{}, req.Args...), Agent: req.Agent, Owner: req.owner, Workspace: req.Workspace, State: "running", StartedAt: time.Now().UTC()}
+	run := &Run{Branches: req.branches, person: req.person, ID: id, Kind: req.Kind, WorkDir: req.WorkDir, Branch: branch, Args: append([]string{}, req.Args...), Agent: req.Agent, Owner: req.owner, Workspace: req.Workspace, State: "running", StartedAt: time.Now().UTC()}
+	if len(req.members) > 0 {
+		run.owners = map[string]string{}
+		for _, m := range req.members {
+			run.owners[m.Branch] = m.owner
+		}
+	}
 	s.runs[id] = run
 	done := make(chan struct{})
 	s.done[id] = done
@@ -319,6 +357,12 @@ func (s *server) execute(run *Run, done, previous chan struct{}, request startRe
 }
 
 func (s *server) runCommand(finished *Run, request startReq) {
+	if len(request.members) > 1 {
+		if err := s.runBatch(finished, request); err != nil {
+			finished.ExitCode, finished.Stderr = 1, err.Error()
+		}
+		return
+	}
 	if request.Branch != "" {
 		owner, err := namedLandOwner(finished.Workspace, request.Branch, finished.Agent, request.person)
 		if err == nil && owner != finished.Owner {
@@ -350,6 +394,15 @@ func (s *server) runCommand(finished *Run, request startReq) {
 		cmd := exec.Command(s.exe, append([]string{finished.Kind}, args...)...)
 		cmd.Dir = finished.WorkDir
 		cmd.Env = childenv.Flow()
+		if finished.Kind == "close" {
+			marker, err := closeMarker()
+			if err != nil {
+				finished.ExitCode, finished.Stderr = 1, "Cannot mark active close: "+err.Error()
+				return
+			}
+			defer removeMarker(marker)
+			cmd.Env = append(cmd.Env, "PICODE_CLOSE_MARKER="+filepath.Base(marker.Name()))
+		}
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		err = cmd.Run()
 	}
@@ -435,8 +488,12 @@ func (s *server) waitForRun(w http.ResponseWriter, r *http.Request, id, agent, w
 		}
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	writeJSON(w, run)
+	snapshot := *run
+	s.mu.Unlock()
+	if snapshot.Kind == "land" && snapshot.State == "running" {
+		snapshot.QueueInfo = s.discover(snapshot.WorkDir, snapshot.Workspace)
+	}
+	writeJSON(w, &snapshot)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

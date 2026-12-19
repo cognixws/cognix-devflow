@@ -40,6 +40,20 @@ func verifiedStart(ctx context.Context, kind, proof string) (startReq, error) {
 	}
 	for key, value := range args {
 		switch {
+		case kind == "land" && key == "branches":
+			list, ok := value.([]any)
+			if !ok || len(args) != 1 || len(list) == 0 || len(list) > 32 {
+				return startReq{}, refused
+			}
+			seen := map[string]bool{}
+			for _, item := range list {
+				name, ok := item.(string)
+				if !ok || !validLandName(name) || seen[name] {
+					return startReq{}, refused
+				}
+				seen[name] = true
+				req.branches = append(req.branches, name)
+			}
 		case kind == "land" && key == "branch":
 			branch, ok := value.(string)
 			if !ok || branch == "" {

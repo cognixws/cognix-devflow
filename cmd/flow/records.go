@@ -102,13 +102,14 @@ func cmdGuide(args []string, w io.Writer) error {
 }
 
 type landOut struct {
-	OK      bool         `json:"ok"`
-	Branch  string       `json:"branch"`
-	Command string       `json:"command,omitempty"`
-	Tail    string       `json:"tail,omitempty"`
-	Log     string       `json:"log,omitempty"`
-	Next    string       `json:"next"`
-	Receipt *landReceipt `json:"receipt,omitempty"`
+	Receipts []*landReceipt `json:"receipts,omitempty"`
+	OK       bool           `json:"ok"`
+	Branch   string         `json:"branch"`
+	Command  string         `json:"command,omitempty"`
+	Tail     string         `json:"tail,omitempty"`
+	Log      string         `json:"log,omitempty"`
+	Next     string         `json:"next"`
+	Receipt  *landReceipt   `json:"receipt,omitempty"`
 }
 
 var shellBranch = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
@@ -171,7 +172,7 @@ func cmdLandWithTrust(dir, workspace, agent, runID string, args []string, w io.W
 	if command == "" {
 		return landThroughMerge(w, *asJSON, out, agent)
 	}
-	if !shellBranch.MatchString(s.branch) || strings.HasPrefix(s.branch, "-") {
+	if !validLandName(s.branch) {
 		out.Next = fmt.Sprintf("branch %q contains characters unsupported by landCommand", s.branch)
 		return emitLand(w, *asJSON, out, 1)
 	}

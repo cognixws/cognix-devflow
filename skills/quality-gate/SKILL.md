@@ -17,6 +17,11 @@ the handoff note, a changelog fragment, an index row. Do not run the
 project's tests one by one in twenty turns; when close fails, fix the cause
 and close again.
 
+When integration is authorized, Status and Land show other reviewed
+branches ready to land. The tool batches selected names on a supporting
+queue. Use `branches` for the full list of branches you can land by name.
+Keep the run ID and check each member with Wait.
+
 ## The judgement part (read the diff against the main branch)
 
 1. **One logical change?** If not, split it.

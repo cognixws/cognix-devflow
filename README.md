@@ -24,10 +24,10 @@ each answer ends with the next step:
 
 | Tool | Does |
 |---|---|
-| `status` | Branch, ahead/behind, uncommitted files, the checks this change needs, what is owed, the next step |
+| `status` | Branch, ahead/behind, uncommitted files, the checks this change needs, what is owed, the next step and other branches ready to batch |
 | `check` | The checks this change needs, or `full=true`; waits up to 40 s, else returns a run id |
 | `close` | Checks (reusing passes), the project's rules, what is owed and any required review. Use `strict=true` before landing. |
-| `land` | Land your checkout, or pass `branch` to land a branch when you created every active agent on it. Both start with checks selected by the trusted target contract. |
+| `land` | Land your checkout, or pass `branch` to land a branch when you created every active agent on it. Pass `branches` to submit a group to a batch queue. The trusted target selects checks for each branch. |
 | `wait` | Keep waiting for your own run in this workspace |
 | `debt` | Add a debt to a topic file, or mark one paid |
 | `adr` | Seed a decision record with the next free number |
@@ -125,6 +125,48 @@ text result and may wait on the first queue position.
 Before a project land command runs, Dev flow checks divergent branches for
 conflicts using Git 2.38 or later. It names the conflicting paths, including
 append-only indexes, so the branch agent can resolve them.
+
+### Landing together
+
+Status and Land ask the trusted target queue which other branches are
+ready. A cooperating queue reports the running closes and load while it
+waits. For example, a creator can send
+`{"branches":["feat/a","feat/b"]}` to Land. Include every selected branch.
+One run ID covers the group. Wait returns the individual receipts even
+when some members fail. A new request cannot add to an existing run.
+Suggestions grant no permission to land a branch.
+
+| Request | Outcome | Test |
+|---|---|---|
+| Omit selectors or supply one branch | Existing ownership and FIFO rules | TestLandSmokeThroughToolsAndPage |
+| One or more names without creator access | Refuse the whole request | TestBatchTools |
+| Empty, duplicate or mixed selectors | Refuse before queuing | TestBatchTools |
+| Multiple authorized names within the queue limit | One project invocation with all names | TestBatchTools |
+| Same pending batch, same requester | Reuse the run ID | TestBatchTools |
+| Partial overlap with a pending batch | Refuse before queuing | TestBatchTools |
+| Mixed verdicts | Report each to the requester and each failed member to its live owner | TestBatchTools |
+| Newer failed close or close from another workspace | Suppress an older green or ignore the other workspace | TestQueueInputLatestClose |
+
+The background process verifies the caller proof and runs `queue.list` in
+the primary checkout with `FLOW_QUEUE_DISCOVERY=1`. Its JSON stdin contains
+`queued` names and `closes`, the latest successful close summaries in this
+workspace (fields `branch`, `workDir`, `head`, `ok`, `verdict`). A later
+failed or unfinished close supersedes a green one. The queue checks PASS,
+the current tip, clean checkout, mergeability and integration or queue
+membership. Return `ready` names, `waiting` text and `batchMax` with the
+tickets. Without a positive limit the queue supports single requests only.
+
+For a batch, the trusted `landCommand` runs once from the first named
+checkout. Its usual `{branch}` receives that name. Read the full ordered
+JSON array from `FLOW_LAND_BRANCHES` and emit a version 1 receipt for each
+branch. A missing receipt or failed project command fails the group.
+A partial land may leave a successful local revision awaiting a push if
+the project only pushes on success.
+
+The background process locks a random `picode-close.*` marker in the
+machine gate directory (default `/tmp`) through the review verdict.
+Nested commands receive its basename as `PICODE_CLOSE_MARKER` to identify
+the close waiting for them. Only a held lock denotes activity.
 
 ### Reviewing a workspace contract
 

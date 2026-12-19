@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.21.0
+
+- Status and Land show reviewed branches ready to batch and the queue's wait reason. Send `branches` to Land for one queue position and a receipt for each selected branch.
+- Mark executing closes so a cooperating project queue can wait before starting work.
+
 ## 0.20.0
 
 - Show “no target rubric” in Close and on the Board when the host reports missing review rules. Name the original branch when it owns the review decision.

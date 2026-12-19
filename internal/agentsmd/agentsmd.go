@@ -25,7 +25,7 @@ import (
 const File = "AGENTS.md"
 
 // Version is the block this Dev flow writes.
-const Version = 2
+const Version = 3
 
 // Body is the current block's text, between the markers.
 const Body = `## How work flows here (Dev flow)
@@ -33,7 +33,7 @@ const Body = `## How work flows here (Dev flow)
 - Start with the Dev flow status tool: it says where your change stands and what is next.
 - One worktree per agent; never commit on the main branch in the main checkout.
 - While you work, the Dev flow check tool runs the checks your change needs.
-- At the end, call close and do what it lists as owed; then land.
+- At the end, call close and do what it lists as owed; then land. Status and Land show reviewed branches that the queue can batch with branches=[...].
 - Stage explicit paths, never ` + "`git add -A`" + `; never merge by hand.
 - A change that crosses a boundary (protocol, persistence, security model, process) gets a decision record (adr tool).
 - Debts go to docs/handoff/open/<topic>.md with the debt tool; pay them by marking, never by deleting.

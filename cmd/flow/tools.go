@@ -71,7 +71,13 @@ func cmdToolsExec(stdin io.Reader, stdout io.Writer) error {
 	boolean := func(k string) bool { b, _ := a[k].(bool); return b }
 	switch req.Tool {
 	case "status":
-		return writeTool(stdout, local(func(w io.Writer) error { return cmdStatus(nil, w) }, func(w io.Writer) error { return cmdStatus([]string{"--json"}, w) }))
+		result := local(func(w io.Writer) error { return cmdStatus(nil, w) }, func(w io.Writer) error { return cmdStatus([]string{"--json"}, w) })
+		if info, err := readServe(req.Context.DataDir); err == nil && req.CallerProof != "" && !result.IsError {
+			if status, err := call(info, "POST", "/runs", startReq{Kind: "status"}, req.CallerProof); err == nil {
+				result = status.QueueInfo.describe(result)
+			}
+		}
+		return writeTool(stdout, result)
 	case "check", "close", "land", "wait":
 		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: req.Tool, proof: req.CallerProof}))
 	case "debt":
@@ -201,7 +207,14 @@ func submitRun(dataDir string, request startReq) toolResult {
 	if err != nil {
 		return toolError(err.Error())
 	}
-	return runResult(run)
+	result := runResult(run)
+	if len(run.Branches) > 0 && result.StructuredContent != nil {
+		result.StructuredContent["branches"] = run.Branches
+		if run.State == "running" {
+			result.Content[0].Text += "\nBatch: " + strings.Join(run.Branches, ", ")
+		}
+	}
+	return run.QueueInfo.describe(result)
 }
 
 // runResult renders a run the way the CLI would print it.

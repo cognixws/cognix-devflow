@@ -62,10 +62,10 @@ func TestInspectAndApply(t *testing.T) {
 }
 
 func TestMarkerCarriesTheBodyHash(t *testing.T) {
-	if !strings.HasPrefix(Block(), "<!-- picode-devflow:begin v2 sha256="+Hash(Body)+" -->\n") {
+	if !strings.HasPrefix(Block(), "<!-- picode-devflow:begin v3 sha256="+Hash(Body)+" -->\n") {
 		t.Fatal(Block())
 	}
 	if Hash(Body) == Hash(bodyV1) {
-		t.Fatal("v2 must differ from v1")
+		t.Fatal("v3 must differ from v1")
 	}
 }

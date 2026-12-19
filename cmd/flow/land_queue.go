@@ -72,6 +72,7 @@ func (s *server) prepareLand(req *startReq) error {
 		return errors.New("set landCommand in the target contract to land a named branch through Dev flow")
 	}
 
+	req.target = session.c.Main
 	req.resolvedBranch = branch
 	req.Args = []string{"--expect-branch=" + branch, "--target=" + session.c.Main}
 	if named {
@@ -263,8 +264,8 @@ func namedLandRefusal(streams []hostapi.WorkStream, caller string) error {
 func notifyLand(ctx context.Context, host *hostapi.Client, run *Run) string {
 	var out landOut
 	_ = json.Unmarshal(run.Result, &out)
-	text := fmt.Sprintf("Dev flow land %s (run %s)", run.Branch, run.ID)
-	if out.Receipt != nil {
+	text := fmt.Sprintf("Dev flow land %s (run %s)", strings.Join(run.landNames(), ", "), run.ID)
+	if out.Receipt != nil || len(out.Receipts) > 0 {
 		text += "\nRun log: " + out.Log + "\n" + out.Next
 	} else if result := runResult(run); len(result.Content) > 0 {
 		text += "\n" + result.Content[0].Text
@@ -286,15 +287,28 @@ func notifyLand(ctx context.Context, host *hostapi.Client, run *Run) string {
 	} else {
 		send(run.Agent)
 	}
-	if run.ExitCode != 0 && run.Owner != "" && run.Owner != run.Agent {
+	// A mixed result goes to the requester. Each live branch agent sees
+	// only the failure of their own member, never another checkout's tail.
+	messages := map[string]string{}
+	if run.ExitCode != 0 && len(run.owners) == 0 && run.Owner != "" && run.Owner != run.Agent {
+		messages[run.Owner] = text
+	}
+	for _, receipt := range out.Receipts {
+		owner := run.owners[receipt.Branch]
+		if receipt.Status != "landed" && owner != "" && owner != run.Agent {
+			messages[owner] = fmt.Sprintf("Dev flow land %s (run %s)\n%s", receipt.Branch, run.ID, receipt.summary(receipt.Branch))
+		}
+	}
+	if len(messages) > 0 {
 		agents, err := host.Agents(run.Workspace)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("could not check whether branch agent %s is running: %v", run.Owner, err))
 		}
 		for _, agent := range agents {
-			if agent.ID == run.Owner && agent.Running && agent.State != "archived" {
-				send(run.Owner)
-				break
+			if message, ok := messages[agent.ID]; ok && agent.Running && agent.State != "archived" {
+				if err := host.SendMessage(ctx, agent.ID, clip(message, 1900)); err != nil {
+					failures = append(failures, fmt.Sprintf("agent %s: %v", agent.ID, err))
+				}
 			}
 		}
 	}

@@ -61,7 +61,9 @@ Add (or extend) `.picode.json` at the repository root:
 - Add `land` only when the project already lands with a command of its own,
   and `queue` only when that command keeps a queue it can list as JSON
   (`list`, plus `move` and `drop` if it can change one ticket): the person
-  then sees and orders it in the Queue tab. Never write a queue script for
+  then sees and orders it in the Queue tab. A queue that advertises
+  `batchMax` lets Status and Land suggest ready branches. Land batches
+  selected names in one project command via `FLOW_LAND_BRANCHES`. Never write a queue script for
   the project.
 - Optionally offer `failure` (the failure-review gate) when the project
   has clear layers and already contains failures somewhere (an error
