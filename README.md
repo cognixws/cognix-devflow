@@ -316,7 +316,7 @@ so **wait** with that ID still answers.
 |---|---|
 | Queued | It keeps its place, ahead of every Check and Close asked for later. |
 | Checks running | The check that was running is stopped and runs again. Checks that passed are not repeated if all your work is committed. With uncommitted files, or a Check asked for with `--fresh`, they all run again. |
-| Generated files being written | Their commands run again, from the start. |
+| Generated files being written | Their commands run again, from the start. If somebody changed one of the files meanwhile, Close leaves them alone, says that there are uncommitted files and ends. |
 | Review being requested | COGNIX[WS] can take up to 50 seconds to answer the request, and Close cannot tell whether that review started. It asks again. If the first review is running, COGNIX[WS] refuses the second one (host 409) and Close ends incomplete. Wait for the first one to end, then close again, which asks for a new review. One that was recorded but never started ends by itself after 20 minutes. |
 | Review running, or finished meanwhile | Close reads that same review. It asks for no second one and uses no other attempt. |
 | The branch has a new commit | Close checks the new commit and asks for its review. If the review of the earlier commit is still running, COGNIX[WS] refuses that request and Close ends incomplete. Close again when it has ended. |
@@ -324,15 +324,24 @@ so **wait** with that ID still answers.
 | A Land, queued or running | It ends as interrupted, and its checks stop. A land command that had started is left to finish, because it may be changing the main branch. Look at the main branch before you land again. A new Land waits for that command to end, for up to 2 minutes. |
 | Cut three times already, or asked for more than 6 hours ago | It ends as interrupted. Start it again. |
 
-A check has 3 seconds to stop by itself. After that it is killed, with
-everything it started. If it leaves uncommitted files in the checkout, Close
-says so and ends.
+A check has 3 seconds to stop by itself. After that it is killed, with the
+processes still linked to it: its children, theirs, and everything in their
+process groups. A process that detached itself from the check, such as a daemon
+or a tmux server, is not reached, so end it in the check's own command. A check
+that was stopped is not a pass, whatever it answered. If it leaves uncommitted
+files in the checkout, Close says so and ends.
 
 A check is never started beside its old copy. What a restart could not stop is
 stopped at the next start, which recognises it by its process ID and start
 time together. A run waits up to 2 minutes for that. If something that may
 belong to the old check is still there, the run ends and names the process
 group to look at.
+
+One background process serves a data folder. A second one waits 8 seconds for
+the first to end. If it does not, the second one changes nothing, says which
+process to stop and ends. The background process ends by itself when COGNIX[WS]
+is gone. A land command whose record cannot be written, for example on a full
+disk, is not started, and the Land says why.
 
 If COGNIX[WS] stops answering while the background process keeps running,
 a Check or a Close waits up to 2 minutes and then ends, saying so.

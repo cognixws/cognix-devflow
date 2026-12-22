@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cognixws/cognix-devflow/internal/group"
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 )
 
@@ -168,4 +170,15 @@ exit 9
 		}
 	}
 
+	// The command does not start when a next start could not know of it.
+	s.life, s.end = context.WithCancel(group.With(context.Background(), group.Life{Records: filepath.Join(data, "serve.json", "running")}))
+	defer s.end()
+	run = toolCall(t, data, dir, "land", args)
+	done = toolCall(t, data, dir, "wait", map[string]any{"run": run.StructuredContent["run"]})
+	if !done.IsError || !strings.Contains(done.Content[0].Text, group.ErrNoRecord.Error()) || strings.Contains(done.Content[0].Text, "receipt") {
+		t.Fatal(done)
+	}
+	if got, err := os.ReadFile(filepath.Join(data, "order")); err != nil || string(got) != "started\n" {
+		t.Fatalf("it started: %s %v", got, err)
+	}
 }

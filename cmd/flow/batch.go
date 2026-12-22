@@ -16,6 +16,7 @@ import (
 
 	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/internal/gitx"
+	"github.com/cognixws/cognix-devflow/internal/group"
 )
 
 // Only a live holder counts. The descriptor is close-on-exec, and the
@@ -247,6 +248,9 @@ func (s *server) runBatch(run *Run, req startReq) error {
 	out.Tail, err = runLandCommand(s.lifetime(), cmd, first.repo.CommonDir, out.Log)
 	if errors.Is(err, context.Canceled) {
 		return errStopped // before it started
+	}
+	if errors.Is(err, group.ErrNoRecord) {
+		return err
 	}
 	out.OK = err == nil
 	var lines []string

@@ -200,6 +200,9 @@ func cmdLandWithTrust(ctx context.Context, dir, workspace, agent, runID string, 
 	cmd.Dir = root
 	cmd.Env = childenv.Project()
 	out.Tail, err = runLandCommand(ctx, cmd, s.repo.CommonDir, out.Log)
+	if errors.Is(err, group.ErrNoRecord) {
+		return err
+	}
 	out.Receipt = readLandReceipt(out.Log, s.branch)
 	if out.Receipt != nil {
 		tail := out.Tail

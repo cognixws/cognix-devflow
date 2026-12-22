@@ -101,10 +101,21 @@ func cmdServe(args []string, stdout io.Writer) error {
 		return err
 	}
 	s := &server{data: *data, exe: exe, sem: make(chan struct{}, max(1, *parallel)), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
-	s.life, s.end = context.WithCancel(group.With(context.Background(), group.Life{Records: s.recordsDir()}))
+	s.life, s.end = context.WithCancel(context.Background())
+	s.life = group.With(s.life, group.Life{Records: s.recordsDir(), End: s.end})
 	if err := os.MkdirAll(s.runDir(), 0o755); err != nil {
 		return err
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	if os.Getenv("PICODE_EXT_PORT") != "" { // started by COGNIX[WS]: it ends with it
+		watchParent(ctx, stop, os.Getppid())
+	}
+	lock, err := lockData(ctx, s.data, lockWait)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	tok := make([]byte, 32)
 	rand.Read(tok)
 	s.token = hex.EncodeToString(tok)
@@ -114,10 +125,14 @@ func cmdServe(args []string, stdout io.Writer) error {
 	}
 	defer ln.Close()
 	// Only a start that can serve reads the runs: it counts as one resume.
-	cut := s.load()
-	for _, r := range group.Left(s.recordsDir()) {
+	left, err := group.Take(s.recordsDir())
+	if err != nil {
+		return err
+	}
+	for _, r := range left {
 		s.left = append(s.left, &leftover{r, make(chan struct{})})
 	}
+	cut := s.load()
 	info := serveInfo{Port: ln.Addr().(*net.TCPAddr).Port, Token: s.token, PID: os.Getpid()}
 	b, _ := json.Marshal(info)
 	if err := writeAtomic(filepath.Join(s.data, "serve.json"), b, 0o600); err != nil {
@@ -125,8 +140,6 @@ func cmdServe(args []string, stdout io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "flow serve on 127.0.0.1:%d\n", info.Port)
 	srv := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
 	go s.settle()
 	s.goOn(cut)
 	go func() { <-ctx.Done(); s.stopRuns(); srv.Close() }()
@@ -188,7 +201,11 @@ func (s *server) load() (cut []*Run) {
 	return cut
 }
 
+// save writes a run's file, which holds all that a next start knows of it.
 func (s *server) save(r *Run) {
+	if r.State != "running" {
+		_ = os.Remove(s.generatingPath(r.ID))
+	}
 	b, _ := json.Marshal(savedRun{r, r.resume})
 	_ = writeAtomic(filepath.Join(s.runDir(), r.ID+".json"), b, 0o600)
 }
@@ -451,10 +468,8 @@ func (s *server) runCommand(finished *Run, request startReq) {
 		cmd := exec.Command(s.exe, append([]string{finished.Kind}, args...)...)
 		cmd.Dir = finished.WorkDir
 		cmd.Env = childenv.Flow()
-		if finished.resume != nil && finished.resume.Times > 0 && finished.Kind == "close" {
-			cmd.Args = append(cmd.Args, "--resumed")
-		}
 		if finished.Kind == "close" {
+			cmd.Env = append(cmd.Env, generatingMark+"="+s.generatingPath(finished.ID))
 			marker, err := closeMarker()
 			if err != nil {
 				finished.ExitCode, finished.Stderr = 1, "Cannot mark active close: "+err.Error()

@@ -115,3 +115,14 @@ func TestRunStopsWithItsContext(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 }
+
+// A check that did not start says why, in the log its result shows.
+func TestACheckWithoutARecordSaysSo(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	os.WriteFile(file, nil, 0o600)
+	s := spec(t, "touch ran")
+	r := Run(group.With(context.Background(), group.Life{Records: file + "/running"}), s)
+	if _, err := os.Stat(filepath.Join(s.Dir, "ran")); err == nil || r.OK || !strings.Contains(r.Tail, group.ErrNoRecord.Error()) {
+		t.Fatalf("%+v", r)
+	}
+}

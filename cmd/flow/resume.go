@@ -33,6 +33,10 @@ const (
 	stoppedExit = 75              // a check or close that was stopped, not one that failed
 	serverPID   = "FLOW_SERVER_PID"
 	recordsDir  = "FLOW_RECORDS"
+
+	// generatingMark names the file that says a stop cut the contract's
+	// generators.
+	generatingMark = "FLOW_GENERATING"
 )
 
 // leftWait bounds the wait for a command that outlived an earlier process.
@@ -140,6 +144,10 @@ func (s *server) lifetime() context.Context {
 }
 
 func (s *server) recordsDir() string { return filepath.Join(s.data, "running") }
+
+func (s *server) generatingPath(id string) string {
+	return filepath.Join(s.runDir(), id+".generating")
+}
 
 // leftover is a command that an earlier process started and did not see end.
 type leftover struct {
@@ -276,18 +284,26 @@ func wasStopped(err error) bool {
 }
 
 // commandLife is the life of a check or close command. It ends when the command
-// is told to stop, or when the server that started it is gone.
+// is told to stop, when the server that started it is gone, or when a next
+// start took over one of its commands.
 func commandLife() (context.Context, func()) {
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	server, err := strconv.Atoi(os.Getenv(serverPID))
 	if err != nil {
-		return ctx, cancel
+		return ctx, stop
 	}
-	alive := func() bool {
-		if os.Getppid() == server {
+	alive := watchParent(ctx, stop, server)
+	return group.With(ctx, group.Life{Records: os.Getenv(recordsDir), Alive: alive, End: stop}), stop
+}
+
+// watchParent calls stop once this process is no longer a child of parent. Only
+// Linux tells a process that its parent died.
+func watchParent(ctx context.Context, stop func(), parent int) (alive func() bool) {
+	alive = func() bool {
+		if os.Getppid() == parent {
 			return true
 		}
-		cancel()
+		stop()
 		return false
 	}
 	go func() {
@@ -300,5 +316,5 @@ func commandLife() (context.Context, func()) {
 			}
 		}
 	}()
-	return group.With(ctx, group.Life{Records: os.Getenv(recordsDir), Alive: alive}), cancel
+	return alive
 }

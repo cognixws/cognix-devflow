@@ -138,6 +138,10 @@ func once(ctx context.Context, s Spec, log io.Writer, attempt int) (ok, timedOut
 		fmt.Fprintf(log, "\n--- flow: %s stopped after %s ---\n", s.Name, s.Timeout)
 		return false, true
 	}
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		fmt.Fprintf(log, "\n--- flow: %s: %v ---\n", s.Name, err)
+	}
 	return err == nil, false
 }
 

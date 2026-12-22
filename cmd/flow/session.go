@@ -266,7 +266,7 @@ func (s *session) recordFlakes(check string, tests []string) {
 func (s *session) findings(withGenerated bool) ([]validate.Finding, error) {
 	fs, err := validate.Run(s.ctx, validate.Input{
 		Repo: s.repo, Contract: s.c, Base: s.base, Head: s.head, Branch: s.branch,
-		Date: time.Now().Format("2006-01-02"),
+		Date: time.Now().Format("2006-01-02"), Generating: os.Getenv(generatingMark),
 	}, withGenerated)
 	if err != nil {
 		return nil, err

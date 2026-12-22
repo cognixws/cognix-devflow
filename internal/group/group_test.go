@@ -15,12 +15,14 @@ import (
 )
 
 // As a helper this binary keeps a command in a session of its own, as a
-// wrapper that runs a gate does.
+// wrapper that runs a gate does, or leaves it there, as a daemon does.
 func TestMain(m *testing.M) {
 	if script := os.Getenv("GROUP_TEST_SESSION"); script != "" {
 		cmd := exec.Command("/bin/sh", "-c", script)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		cmd.Run()
+		if cmd.Start(); os.Getenv("GROUP_TEST_LEAVE") == "" {
+			cmd.Wait()
+		}
 		os.Exit(0)
 	}
 	Grace = 300 * time.Millisecond
@@ -51,6 +53,23 @@ func aliveID(pid string) bool {
 	return false
 }
 
+// records counts the records in a folder without taking them.
+func records(t *testing.T, folder string) []*Record {
+	t.Helper()
+	copied := t.TempDir()
+	names, _ := filepath.Glob(filepath.Join(folder, "*"))
+	for _, name := range names {
+		if b, err := os.ReadFile(name); err == nil && !strings.HasSuffix(name, ".tmp") {
+			os.WriteFile(filepath.Join(copied, filepath.Base(name)), b, 0o600)
+		}
+	}
+	out, err := Take(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 const forever = "while :; do sleep 0.05; done"
 
 // A stop ends everything the command started, and never reads as success.
@@ -71,8 +90,8 @@ func TestStopEndsAllItStarted(t *testing.T) {
 		for _, deadline := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, deadline %v", tc.name, deadline), func(t *testing.T) {
 				t.Parallel()
-				dir, records := t.TempDir(), t.TempDir()
-				ctx, cancel := context.WithCancel(With(context.Background(), Life{Records: records}))
+				dir, folder := t.TempDir(), t.TempDir()
+				ctx, cancel := context.WithCancel(With(context.Background(), Life{Records: folder}))
 				want := context.Canceled
 				if deadline {
 					ctx, cancel = context.WithTimeout(ctx, 700*time.Millisecond)
@@ -83,7 +102,7 @@ func TestStopEndsAllItStarted(t *testing.T) {
 				cmd.Dir = dir
 				done := make(chan error, 1)
 				go func() { done <- Run(ctx, cmd) }()
-				eventually(t, "it starts", func() bool { return len(lines(dir+"/pids")) == tc.n && len(Left(records)) == 1 })
+				eventually(t, "it starts", func() bool { return len(lines(dir+"/pids")) == tc.n && len(records(t, folder)) == 1 })
 				if !deadline {
 					cancel()
 				}
@@ -100,12 +119,41 @@ func TestStopEndsAllItStarted(t *testing.T) {
 				if log := strings.Join(lines(dir+"/log"), " "); !deadline && log != tc.log || deadline && log != "" {
 					t.Errorf("log %q", log)
 				}
-				if n := len(Left(records)); n != 0 {
+				if n := len(records(t, folder)); n != 0 {
 					t.Errorf("%d records left", n)
 				}
 			})
 		}
 	}
+}
+
+// What was there before the command, and what detached itself from it, goes on.
+func TestWhatAStopDoesNotReach(t *testing.T) {
+	self, _ := os.Executable()
+	dir, folder := t.TempDir(), t.TempDir()
+	before := exec.Command("sleep", "30")
+	before.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := before.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { before.Process.Kill(); before.Wait() }()
+	ctx, cancel := context.WithCancel(With(context.Background(), Life{Records: folder}))
+	defer cancel()
+	cmd := exec.Command("/bin/sh", "-c", fmt.Sprintf(`GROUP_TEST_LEAVE=1 GROUP_TEST_SESSION='echo $$ >> daemon; sleep 30' %s; echo $$ >> pids; %s`, self, forever))
+	cmd.Dir = dir
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cmd) }()
+	eventually(t, "both start", func() bool { return len(lines(dir+"/pids")) == 1 && len(lines(dir+"/daemon")) == 1 })
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) || aliveID(lines(dir + "/pids")[0]) || len(records(t, folder)) != 0 {
+		t.Fatalf("%v, the command is alive: %v", err, aliveID(lines(dir + "/pids")[0]))
+	}
+	daemon := lines(dir + "/daemon")[0]
+	if !aliveID(strconv.Itoa(before.Process.Pid)) || !aliveID(daemon) {
+		t.Fatal("it reached a process that is not the command's")
+	}
+	n, _ := strconv.Atoi(daemon)
+	syscall.Kill(-n, syscall.SIGKILL)
 }
 
 // late is a context that has ended once a file exists, before its Done says so.
@@ -129,8 +177,8 @@ func TestALandCommandFinishes(t *testing.T) {
 	cmd.Dir = out
 	done := make(chan error, 1)
 	go func() { done <- Land(ctx, cmd, "/repository") }()
-	eventually(t, "it starts", func() bool { return len(lines(out+"/started")) == 1 && len(Left(out+"/records")) == 1 })
-	if r := Left(out + "/records")[0]; !r.Land || r.Dir != "/repository" || r.Gone() {
+	eventually(t, "it starts", func() bool { return len(lines(out+"/started")) == 1 && len(records(t, out+"/records")) == 1 })
+	if r := records(t, out+"/records")[0]; !r.Land || r.Dir != "/repository" || r.Gone() {
 		t.Fatalf("%+v", r)
 	}
 	cancel()
@@ -139,14 +187,14 @@ func TestALandCommandFinishes(t *testing.T) {
 	}
 	time.Sleep(2 * Grace)
 	os.WriteFile(out+"/go", nil, 0o600)
-	if err := <-done; err != nil || len(lines(out+"/landed")) != 1 || len(Left(out+"/records")) != 0 {
+	if err := <-done; err != nil || len(lines(out+"/landed")) != 1 || len(records(t, out+"/records")) != 0 {
 		t.Fatalf("%v, landed %v", err, lines(out+"/landed"))
 	}
 }
 
 func TestRunAnswersTheCommand(t *testing.T) {
-	records := t.TempDir()
-	ctx := With(context.Background(), Life{Records: records})
+	folder := t.TempDir()
+	ctx := With(context.Background(), Life{Records: folder})
 	if err := Run(ctx, exec.Command("true")); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +213,7 @@ func TestRunAnswersTheCommand(t *testing.T) {
 	// Nothing starts after the end, nor once whoever asked is gone.
 	over, cancel := context.WithCancel(ctx)
 	cancel()
-	gone := With(context.Background(), Life{Records: records, Alive: func() bool { return false }})
+	gone := With(context.Background(), Life{Records: folder, Alive: func() bool { return false }})
 	for _, ctx := range []context.Context{over, gone} {
 		out := filepath.Join(t.TempDir(), "ran")
 		if err := Run(ctx, exec.Command("touch", out)); !errors.Is(err, context.Canceled) {
@@ -178,13 +226,113 @@ func TestRunAnswersTheCommand(t *testing.T) {
 			t.Fatal("it ran")
 		}
 	}
-	if len(Left(records)) != 0 || !Idle(0) {
+	if len(records(t, folder)) != 0 || !Idle(0) {
 		t.Fatal("something is left")
 	}
 }
 
+// Once a next start took its record, whatever a command answers is not its own
+// result: it may be the answer to that start's stop.
+func TestATakenRecordTakesTheResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		take, stop   bool
+		want         error
+	}{
+		{"nobody took it", "", false, false, nil},
+		{"passes when it is stopped", `trap 'exit 0' TERM; `, true, true, context.Canceled},
+		{"fails when it is stopped", `trap 'exit 1' TERM; `, true, true, context.Canceled},
+		{"passes by itself after that", "", true, false, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, folder := t.TempDir(), t.TempDir()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ctx = With(ctx, Life{Records: folder, End: cancel})
+			cmd := exec.Command("/bin/sh", "-c", tc.script+"echo $$ >> pids; while [ ! -e go ]; do sleep 0.02; done")
+			cmd.Dir = dir
+			done := make(chan error, 1)
+			go func() { done <- Run(ctx, cmd) }()
+			eventually(t, "it starts", func() bool { return len(lines(dir+"/pids")) == 1 })
+			if tc.take {
+				left, err := Take(folder)
+				if err != nil || len(left) != 1 {
+					t.Fatalf("%v, %v", left, err)
+				}
+				if tc.stop {
+					End(left, Grace)
+				}
+			}
+			os.WriteFile(dir+"/go", nil, 0o600)
+			if err := <-done; !errors.Is(err, tc.want) {
+				t.Fatalf("answered %v", err)
+			}
+			if (ctx.Err() != nil) != tc.take {
+				t.Fatalf("the run ended: %v", ctx.Err())
+			}
+			left, _ := Take(folder)
+			if n := len(left); n != map[bool]int{true: 1}[tc.take] || n == 1 && !left[0].Gone() || len(records(t, folder)) != 0 {
+				t.Fatalf("%d records left", n)
+			}
+		})
+	}
+}
+
+// Nothing runs that a next start would not know of.
+func TestNothingRunsWithoutARecord(t *testing.T) {
+	out := t.TempDir()
+	os.WriteFile(out+"/file", nil, 0o600)
+	ctx := With(context.Background(), Life{Records: out + "/file/records"})
+	touch := func() *exec.Cmd { return exec.Command("touch", out+"/ran") }
+	if err := Run(ctx, touch()); !errors.Is(err, ErrNoRecord) {
+		t.Error(err)
+	}
+	if err := Land(ctx, touch(), "/r"); !errors.Is(err, ErrNoRecord) || !strings.HasPrefix(err.Error(), ErrNoRecord.Error()+": ") {
+		t.Error(err)
+	}
+	if _, err := os.Stat(out + "/ran"); err == nil {
+		t.Error("it ran")
+	}
+	// Whoever asked is looked for once the record is there. Otherwise a next
+	// start could miss a command that starts at the same moment.
+	seen := 0
+	ctx = With(context.Background(), Life{Records: out + "/records", Alive: func() bool {
+		seen = len(records(t, out+"/records"))
+		return true
+	}})
+	if err := Run(ctx, touch()); err != nil || seen != 1 {
+		t.Errorf("%v, %d records when it started", err, seen)
+	}
+	// A record that nobody can take is not read, and the start is told.
+	if os.Getuid() == 0 {
+		return
+	}
+	os.WriteFile(out+"/records/r.json", []byte(`{"leader":{"pid":77}}`), 0o600)
+	os.Chmod(out+"/records", 0o500)
+	defer os.Chmod(out+"/records", 0o700)
+	if left, err := Take(out + "/records"); err == nil || len(left) != 0 {
+		t.Errorf("%v %v", left, err)
+	}
+}
+
+// The command gets its own arguments, input, environment and no other file.
+func TestTheCommandIsItself(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", `echo "$0 $1 $2 $# $V"; cat; ls /dev/fd 2>/dev/null | tr '\n' ' '; [ $$ = $(ps -o pgid= -p $$ | tr -d ' ') ] && echo own`, "zero", "a b", "$c")
+	cmd.Env = append(os.Environ(), "V=v")
+	cmd.Stdin = strings.NewReader("in\n")
+	var out strings.Builder
+	cmd.Stdout = &out
+	if err := Run(context.Background(), cmd); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Split(out.String(), "\n"); len(got) < 3 || got[0] != "zero a b $c 2 v" || got[1] != "in" || !strings.HasSuffix(got[2], "own") || strings.Contains(got[2], "4") {
+		t.Fatalf("%q", out.String())
+	}
+}
+
 // survivor is a command whose own process is not there to see it end.
-func survivor(t *testing.T, records, script string) (*Record, *exec.Cmd) {
+func survivor(t *testing.T, folder, script string) (*Record, *exec.Cmd) {
 	t.Helper()
 	dir := t.TempDir()
 	cmd := exec.Command("/bin/sh", "-c", script)
@@ -195,7 +343,7 @@ func survivor(t *testing.T, records, script string) (*Record, *exec.Cmd) {
 	}
 	t.Cleanup(func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); cmd.Wait() })
 	eventually(t, "it starts", func() bool { return len(lines(dir+"/pids")) > 0 })
-	r := &Record{Dir: dir, Leader: identify(cmd.Process.Pid), Boot: bootID(), path: filepath.Join(records, "r.json")}
+	r := &Record{Dir: dir, Leader: identify(cmd.Process.Pid), Boot: bootID(), path: filepath.Join(folder, "r.json")}
 	r.save()
 	return r, cmd
 }
@@ -223,11 +371,11 @@ func TestLeftFromAnEarlierProcess(t *testing.T) {
 		{"all ended", stubborn, func(_ *Record, c *exec.Cmd) { c.Process.Kill(); c.Wait() }, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			records := t.TempDir()
-			r, cmd := survivor(t, records, tc.script)
+			folder := t.TempDir()
+			r, cmd := survivor(t, folder, tc.script)
 			tc.change(r, cmd)
 			r.save()
-			left := Left(records)
+			left, _ := Take(folder)
 			if len(left) != 1 || left[0].Dir != r.Dir || left[0].Leader != r.Leader {
 				t.Fatalf("read %+v", left)
 			}
@@ -241,7 +389,7 @@ func TestLeftFromAnEarlierProcess(t *testing.T) {
 			} else {
 				End(left, Grace)
 				eventually(t, "it is gone", left[0].Gone)
-				if len(Left(records)) != 0 {
+				if len(records(t, folder)) != 0 {
 					t.Fatal("the record stays")
 				}
 			}
@@ -257,20 +405,20 @@ func TestLeftFromAnEarlierProcess(t *testing.T) {
 		})
 	}
 	// A land command is over when its leader is, whatever it left running.
-	records := t.TempDir()
-	r, cmd := survivor(t, records, forever+` & echo $! >> pids; wait`)
+	folder := t.TempDir()
+	r, cmd := survivor(t, folder, forever+` & echo $! >> pids; wait`)
 	r.Land = true
 	if r.Gone() {
 		t.Fatal("the land command still runs")
 	}
 	cmd.Process.Kill()
 	cmd.Wait()
-	if !r.Gone() || len(Left(records)) != 0 {
+	if !r.Gone() || len(records(t, folder)) != 0 {
 		t.Fatal("the land command ended")
 	}
 	// What is not a record is left alone.
-	os.WriteFile(filepath.Join(records, "x.json"), []byte("{"), 0o600)
-	if len(Left(records)) != 0 {
+	os.WriteFile(filepath.Join(folder, "x.json"), []byte("{"), 0o600)
+	if len(records(t, folder)) != 0 {
 		t.Fatal("read a broken record")
 	}
 }

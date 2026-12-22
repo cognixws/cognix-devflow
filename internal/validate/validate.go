@@ -7,9 +7,13 @@ package validate
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -44,6 +48,8 @@ type Input struct {
 	Head     string
 	Branch   string
 	Date     string // YYYY-MM-DD for the expected note name
+
+	Generating string // see mark
 }
 
 // Run runs every validator; generated runs only when withGenerated.
@@ -310,10 +316,40 @@ func decisions(in Input, written []string) []Finding {
 
 // Regenerate runs the contract's generators again after a stop cut one, which
 // can leave the files it writes half made.
-func Regenerate(ctx context.Context, root string, c *contract.Contract) {
+func Regenerate(ctx context.Context, repo *gitx.Repo, c *contract.Contract, file string) {
+	defer mark(ctx, repo, file)()
 	for _, g := range c.Generated {
-		_, _ = generate(ctx, root, g.Run)
+		_, _ = generate(ctx, repo.Root, g.Run)
 	}
+}
+
+// mark keeps a file while the generators run. It stays when a stop cuts them,
+// with what they left, or empty if nobody was there to say it.
+func mark(ctx context.Context, repo *gitx.Repo, file string) (done func()) {
+	if file == "" || os.WriteFile(file, nil, 0o600) != nil {
+		return func() {}
+	}
+	return func() {
+		if ctx.Err() == nil {
+			_ = os.Remove(file)
+		} else {
+			_ = os.WriteFile(file, []byte(Uncommitted(repo)), 0o600)
+		}
+	}
+}
+
+// Uncommitted identifies the uncommitted files of a checkout and their content.
+func Uncommitted(repo *gitx.Repo) string {
+	paths, err := repo.Uncommitted()
+	if err != nil {
+		return "unknown: " + err.Error()
+	}
+	sum := sha256.New()
+	for _, p := range paths {
+		b, err := os.ReadFile(filepath.Join(repo.Root, p))
+		fmt.Fprintf(sum, "%q %d %v\n%s", p, len(b), err, b)
+	}
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 func generate(ctx context.Context, root, command string) (string, error) {
@@ -332,6 +368,9 @@ func generate(ctx context.Context, root, command string) (string, error) {
 // generated runs each generator and reports files it changed.
 func generated(ctx context.Context, in Input) []Finding {
 	var out []Finding
+	if len(in.Contract.Generated) > 0 {
+		defer mark(ctx, in.Repo, in.Generating)()
+	}
 	for _, g := range in.Contract.Generated {
 		text, err := generate(ctx, in.Repo.Root, g.Run)
 		if ctx.Err() != nil {

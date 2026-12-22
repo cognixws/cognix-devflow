@@ -3,9 +3,10 @@
 ## 0.23.0
 
 - A Check or a Close goes on by itself after COGNIX[WS] restarts, under the same run ID. Checks that passed on committed work are not repeated, and a review already asked for is read instead of asked for again.
-- A Land still ends as interrupted, and now says to look at the main branch first. Its checks stop. A land command that had started is left to finish instead of being cut half way, and the next Land waits for it.
-- When the background process stops, it stops the checks it started, with everything they started. Before, they kept running in the checkout. One that could not be stopped in time is ended at the next start, before the check runs again.
-- A check that runs out of time is killed with everything it started, including commands in a session of their own.
+- A Land still ends as interrupted, and now says to look at the main branch first. Its checks stop. A land command that had started is left to finish instead of being cut half way, and the next Land waits for it. If Dev flow cannot record the land command, it does not start it.
+- When the background process stops, it stops the checks it started, with the processes still linked to them. Before, they kept running in the checkout. A process that detached itself from the check, such as a daemon or a tmux server, is not reached. A check that could not be stopped in time is ended at the next start, before it runs again. A check that was stopped is never a pass, also when it answers the stop with success.
+- A check that runs out of time is killed with the processes still linked to it, including commands in a session of their own.
+- One background process serves a data folder. A second one waits 8 seconds for the first to end. If it does not, the second one changes nothing, says which process to stop and ends.
 - While COGNIX[WS] does not answer, a Check or a Close waits up to 2 minutes instead of ending at once.
 - When the contract names an extension that does not review here, Close says what to check instead of assuming it is only off. With several reviewers on, it says which one to keep.
 

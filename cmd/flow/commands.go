@@ -244,7 +244,6 @@ func cmdClose(args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("close", flag.ContinueOnError)
 	strict := fs.Bool("strict", false, "owed documents fail the close (used before landing)")
 	asJSON := fs.Bool("json", false, "machine output")
-	resumed := fs.Bool("resumed", false, "go on after a restart cut this close")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -254,16 +253,23 @@ func cmdClose(args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *resumed && len(s.dirty) > 0 && !slices.ContainsFunc(s.dirty, func(p string) bool { return !s.generates(p) }) {
-		// The generated files are written once the checks passed. A restart can
-		// leave them half made, and only their own commands can finish them.
-		validate.Regenerate(ctx, s.repo.Root, s.c)
-		if ctx.Err() != nil {
-			return errStopped
+	mark := os.Getenv(generatingMark)
+	if left, err := os.ReadFile(mark); err == nil {
+		// A restart cut this close while the generated files were being written.
+		// It can leave them half made, and only their own commands can finish
+		// them. After any other cut, or once somebody changed them, they are not
+		// this close's to write.
+		same := len(left) == 0 || string(left) == validate.Uncommitted(s.repo)
+		if same && len(s.dirty) > 0 && !slices.ContainsFunc(s.dirty, func(p string) bool { return !s.generates(p) }) {
+			validate.Regenerate(ctx, s.repo, s.c, mark)
+			if ctx.Err() != nil {
+				return errStopped
+			}
+			if s, err = openSession(false); err != nil {
+				return err
+			}
 		}
-		if s, err = openSession(false); err != nil {
-			return err
-		}
+		_ = os.Remove(mark)
 	}
 	s.ctx = ctx
 	out := closeOut{Branch: s.branch, Base: s.base, Head: s.head, Ahead: s.ahead, Behind: s.behind,

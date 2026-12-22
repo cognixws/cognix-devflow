@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -179,6 +180,7 @@ func alive(path string) bool {
 //	the process was killed              | its checks end by themselves
 //	the check ignores the stop          | killed before the process ends
 //	its own command was killed too      | the next start ends the check first
+//	the check answers a stop with a pass | it is not a pass, whoever stopped it
 //	generated files are made            | made again, half made ones too
 //
 // The old copy of a check and the new one never run at once.
@@ -207,7 +209,7 @@ func TestRunsGoOnAfterARestart(t *testing.T) {
 		return out
 	}
 
-	stubborn := "trap '' TERM; "
+	stubborn, agrees := "trap '' TERM; ", "trap 'exit 0' TERM; "
 	for _, tc := range []struct {
 		name   string
 		sig    syscall.Signal
@@ -221,6 +223,8 @@ func TestRunsGoOnAfterARestart(t *testing.T) {
 		{"while a check that ignores the stop runs", syscall.SIGTERM, false, stubborn},
 		{"killed while a check that ignores the stop runs", syscall.SIGKILL, true, stubborn},
 		{"killed with its commands while a check runs", syscall.SIGKILL, false, stubborn},
+		{"while a check that passes when it is stopped runs", syscall.SIGTERM, false, agrees},
+		{"killed while a check that passes when it is stopped runs", syscall.SIGKILL, true, agrees},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -592,42 +596,175 @@ func TestAPassIsNotSavedAfterTheStop(t *testing.T) {
 // runs them again. One that was cut can leave its file half made, which is
 // not a change somebody forgot to commit.
 func TestGeneratedFilesAfterARestart(t *testing.T) {
+	const one, two = "1 uncommitted path(s): commit or discard them first", "2 uncommitted path(s): commit or discard them first"
 	for _, tc := range []struct {
-		name, half string // what the cut command leaves in the file
-		other      string // and in a file no command writes
-		code       int
-		said       string
+		name  string
+		half  string // what the cut command leaves in the file
+		edit  string // then somebody changes this file
+		check bool   // the cut falls in the check, before the commands
+		again bool   // commits, and is cut in the check of that commit before the edit
+		kill  string // the process is killed, "alone" or "all" with its close
+		code  int
+		said  string
 	}{
-		{"nothing written yet", "", "", 0, ""},
-		{"half made", "half", "", 0, ""},
-		{"half made beside a change of somebody", "half", "mine", 1, "2 uncommitted path(s): commit or discard them first"},
+		{name: "nothing written yet"},
+		{name: "half made", half: "half"},
+		{name: "half made, killed", half: "half", kill: "alone"},
+		{name: "half made, all killed", half: "half", kill: "all"},
+		{name: "half made, then changed by somebody", half: "half", edit: "made", code: 1, said: one},
+		{name: "half made beside a change of somebody", half: "half", edit: "other", code: 1, said: two},
+		{name: "half made beside a change of somebody, all killed", half: "half", edit: "other", kill: "all", code: 1, said: two},
+		{name: "cut before, then changed by somebody", edit: "made", check: true, code: 1, said: one},
+		{name: "made again, cut before the next, then changed by somebody", half: "half", edit: "made", again: true, code: 1, said: one},
+		{name: "nothing written, all killed, cut before the next, then changed by somebody", edit: "made", again: true, kill: "all", code: 1, said: one},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			out, data := t.TempDir(), t.TempDir()
+			unit := fmt.Sprintf(`echo x >> %[1]s/unit; [ ! -e %[1]s/hold ] || { touch %[1]s/ready; sleep 30; }`, out)
 			gen := fmt.Sprintf(`echo x >> %[1]s/gen; if [ ! -e %[1]s/go ]; then [ -z "%[2]s" ] || echo %[2]s > made; touch %[1]s/ready; sleep 30; fi; echo whole > made`, out, tc.half)
-			section := fmt.Sprintf(`{"flow":1,"full":"true","checks":{"unit":{"run":%q,"when":["change"]}},"generated":[{"run":%q,"files":["made"]}]}`, "echo x >> "+out+"/unit", gen)
+			section := fmt.Sprintf(`{"flow":1,"full":"true","checks":{"unit":{"run":%q,"when":["change"]}},"generated":[{"run":%q,"files":["made"]}]}`, unit, gen)
 			dir := branch(t, section, map[string]string{"made": "whole\n", "other": "theirs\n"})
 			a := newApp(t, dir, section)
+			if tc.check {
+				write(t, out, map[string]string{"hold": ""})
+			}
+			ready := func() bool { _, err := os.Stat(out + "/ready"); return err == nil }
 			p := startProcess(t, a, data)
 			run := p.ask(t, "close", dir, nil)
-			eventually(t, "the command runs", func() bool { _, err := os.Stat(out + "/ready"); return err == nil })
-			p.end(t, syscall.SIGTERM, false)
-			write(t, out, map[string]string{"go": ""})
-			if tc.other != "" {
-				write(t, dir, map[string]string{"other": tc.other})
+			eventually(t, "the command runs", ready)
+			if write(t, out, map[string]string{"go": ""}); tc.kill != "" {
+				p.end(t, syscall.SIGKILL, tc.kill == "alone")
+			} else {
+				p.end(t, syscall.SIGTERM, false)
+			}
+			units := 1
+			if tc.again {
+				os.Remove(out + "/ready")
+				write(t, out, map[string]string{"hold": ""})
+				write(t, dir, map[string]string{"change": "more"})
+				git(t, dir, "commit", "-qm", "more", "change")
+				p = startProcess(t, a, data)
+				eventually(t, "the check of the new commit runs", ready)
+				p.end(t, syscall.SIGTERM, false)
+				units = 2
+			}
+			os.Remove(out + "/hold")
+			if tc.edit != "" {
+				write(t, dir, map[string]string{tc.edit: "mine"})
 			}
 			p = startProcess(t, a, data)
 			got := p.ask(t, "wait", dir, map[string]any{"run": run.ID})
 			var close closeOut
 			json.Unmarshal(got.Result, &close)
-			if got.State != "done" || got.ExitCode != tc.code || close.Refused != tc.said || len(entries(out+"/unit")) != 1 {
+			if got.State != "done" || got.ExitCode != tc.code || close.Refused != tc.said || len(entries(out+"/unit")) != units {
 				t.Fatalf("%s, exit %d, unit ran %d times: %s", got.State, got.ExitCode, len(entries(out+"/unit")), got.Result)
 			}
-			if b, _ := os.ReadFile(dir + "/other"); tc.other != "" && string(b) != tc.other {
+			if b, _ := os.ReadFile(filepath.Join(dir, tc.edit)); tc.edit != "" && string(b) != "mine" {
 				t.Fatalf("somebody's change was lost: %q", b)
 			}
+			if left := entriesOf(filepath.Join(data, "runs")); len(left) != 1 {
+				t.Fatalf("left in runs: %v", left)
+			}
 		})
+	}
+}
+
+// One process serves a data folder. Another one waits for it to end, and
+// touches nothing if it does not: what runs there is not left from an earlier
+// start.
+func TestOneProcessForADataFolder(t *testing.T) {
+	setup := func(t *testing.T) (dir, out, data string, a *app) {
+		out, data = t.TempDir(), t.TempDir()
+		unit := fmt.Sprintf(`trap 'exit 0' TERM; echo $$ >> %[1]s/unit; while [ ! -e %[1]s/go ]; do sleep 0.02; done`, out)
+		section := fmt.Sprintf(`{"flow":1,"full":"true","checks":{"unit":{"run":%q,"when":["change"]}}}`, unit)
+		dir = branch(t, section, nil)
+		return dir, out, data, newApp(t, dir, section)
+	}
+	t.Run("the first one stays", func(t *testing.T) {
+		t.Parallel()
+		dir, out, data, a := setup(t)
+		p := startProcess(t, a, data)
+		run := p.ask(t, "close", dir, nil)
+		eventually(t, "the check runs", func() bool { return len(entries(out+"/unit")) == 1 })
+		before, _ := os.ReadFile(filepath.Join(data, "serve.json"))
+		running := entriesOf(filepath.Join(data, "running"))
+		exe, _ := os.Executable()
+		second := exec.Command(exe, "serve", "--port=0", "--data="+data)
+		second.Env = p.Env
+		said, err := second.CombinedOutput()
+		if want := fmt.Sprintf("Another Dev flow process (%d) still serves", p.Process.Pid); err == nil || !strings.Contains(string(said), want) {
+			t.Fatalf("%v: %s", err, said)
+		}
+		// One that is told to stop while it waits does so.
+		third := &process{Cmd: exec.Command(exe, "serve", "--port=0", "--data="+data)}
+		third.Env = p.Env
+		if err := third.Start(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(500 * time.Millisecond)
+		started := time.Now()
+		third.end(t, syscall.SIGTERM, true)
+		if took := time.Since(started); took > 3*time.Second || third.ProcessState.Success() {
+			t.Errorf("it stopped after %s: %v", took, third.ProcessState)
+		}
+		if after, _ := os.ReadFile(filepath.Join(data, "serve.json")); string(after) != string(before) {
+			t.Error("tool calls no longer reach the first one")
+		}
+		if now := entriesOf(filepath.Join(data, "running")); len(now) != 1 || now[0] != running[0] || !alive(out+"/unit") {
+			t.Errorf("records %v, then %v; the check is alive: %v", running, now, alive(out+"/unit"))
+		}
+		write(t, out, map[string]string{"go": ""})
+		if got := p.ask(t, "wait", dir, map[string]any{"run": run.ID}); got.State != "done" || got.ExitCode != 0 || len(entries(out+"/unit")) != 1 {
+			t.Fatalf("%+v, %d starts", got, len(entries(out+"/unit")))
+		}
+	})
+	// Where nothing tells the process that COGNIX[WS] died, it looks.
+	t.Run("the first one lost COGNIX[WS]", func(t *testing.T) {
+		t.Parallel()
+		dir, out, data, a := setup(t)
+		exe, _ := os.Executable()
+		host := exec.Command("/bin/sh", "-c", `"$0" serve --port=0 --data="$1" & wait`, exe, data)
+		host.Env = append(os.Environ(), "FLOW_TEST_AS_CLI=1", "PICODE_URL="+a.URL, "PICODE_EXT_TOKEN=test", "PICODE_CA_FILE=", "PICODE_EXT_PORT=0")
+		host.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := host.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { syscall.Kill(-host.Process.Pid, syscall.SIGKILL); host.Wait() })
+		first := &process{}
+		eventually(t, "serve starts", func() bool { info, err := readServe(data); first.info = info; return err == nil })
+		run := first.ask(t, "close", dir, nil)
+		eventually(t, "the check runs", func() bool { return len(entries(out+"/unit")) == 1 })
+		host.Process.Kill()
+		p := startProcess(t, a, data) // at once: it waits for the first one
+		eventually(t, "the first one is gone", func() bool { return syscall.Kill(first.info.PID, 0) != nil })
+		eventually(t, "the check runs again", func() bool { return len(entries(out+"/unit")) == 2 })
+		write(t, out, map[string]string{"go": ""})
+		if got := p.ask(t, "wait", dir, map[string]any{"run": run.ID}); got.State != "done" || got.ExitCode != 0 {
+			t.Fatalf("%+v", got)
+		}
+	})
+}
+
+// A land command that a next start could not know of is not started.
+func TestALandWithoutARecord(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	t.Setenv("PICODE_EXT_TOKEN", "test")
+	t.Setenv("PICODE_CA_FILE", "")
+	out := t.TempDir()
+	s := &server{data: t.TempDir()}
+	s.life, s.end = context.WithCancel(group.With(context.Background(), group.Life{Records: s.recordsDir()}))
+	defer s.end()
+	section := fmt.Sprintf(`{"flow":1,"full":"true","landCommand":%q,"checks":{"unit":{"run":%q,"when":["change"]}}}`, "echo {branch} > "+out+"/landed", "chmod 500 "+s.recordsDir())
+	defer os.Chmod(s.recordsDir(), 0o700)
+	dir := branch(t, section, nil)
+	t.Setenv("PICODE_URL", newApp(t, dir, section).URL)
+	run := &Run{ID: "r1", Kind: "land", WorkDir: dir, Workspace: "w1", Agent: "a1", Branch: "feature"}
+	s.runCommand(run, startReq{Kind: "land", Workspace: "w1", Agent: "a1", WorkDir: dir})
+	if _, err := os.Stat(out + "/landed"); err == nil || run.cut || run.ExitCode != 1 || !strings.HasPrefix(run.Stderr, group.ErrNoRecord.Error()+": ") {
+		t.Fatalf("landed %v: %+v", err == nil, run)
 	}
 }
 
@@ -846,6 +983,12 @@ func TestRunFiles(t *testing.T) {
 		t.Errorf("mode %v %v", info.Mode(), err)
 	}
 	exe, _ := os.Executable()
+	p.end(t, syscall.SIGKILL, false)
+	busy, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(p.info.Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
 	for range resumeTimes + 1 {
 		c := exec.Command(exe, "serve", "--port="+strconv.Itoa(p.info.Port), "--data="+data)
 		c.Env = append(os.Environ(), "FLOW_TEST_AS_CLI=1", "PICODE_URL="+a.URL, "PICODE_EXT_TOKEN=test", "PICODE_CA_FILE=")

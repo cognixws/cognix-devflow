@@ -7,11 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -30,6 +33,7 @@ const (
 type Life struct {
 	Records string      // folder of the records of running commands; "" keeps none
 	Alive   func() bool // false once whoever asked for the run is gone
+	End     func()      // ends the run, once another process took one of its records
 }
 
 type lifeKey struct{}
@@ -43,7 +47,12 @@ type ID struct {
 	Start string `json:"start"`
 }
 
-// Record is a running command.
+// ErrNoRecord says that a command was not started because a next start could
+// not have known of it.
+var ErrNoRecord = errors.New("The command was not started, because Dev flow could not write its record")
+
+// Record is a running command. Its file belongs to the process that runs the
+// command until a next start takes it.
 type Record struct {
 	Dir     string `json:"dir"`            // its checkout; for a land command, the repository
 	Land    bool   `json:"land,omitempty"` // never stopped: it may be changing the main branch
@@ -78,26 +87,36 @@ func run(ctx context.Context, cmd *exec.Cmd, r *Record) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// Started and recorded under one lock, so Idle never misses one.
 	mu.Lock()
-	if life.Alive != nil && !life.Alive() || ctx.Err() != nil {
-		mu.Unlock()
-		return context.Canceled
-	}
-	if err := cmd.Start(); err != nil {
+	tell, err := hold(cmd)
+	if err != nil {
 		mu.Unlock()
 		return err
 	}
 	r.Leader, r.Boot = identify(cmd.Process.Pid), bootID()
 	if life.Records != "" {
-		r.path = filepath.Join(life.Records, strconv.Itoa(r.Leader.PID)+"-"+strconv.FormatInt(time.Now().UnixNano(), 36)+".json")
-		r.save()
+		r.path = filepath.Join(life.Records, strconv.Itoa(r.Leader.PID)+"-"+strconv.FormatInt(time.Now().UnixNano(), 36)+recorded)
+		err = r.save()
 	}
+	// Asked once the record is there: a next start then finds the command, or
+	// the command finds that whoever asked is gone.
+	if err == nil && (ctx.Err() != nil || life.Alive != nil && !life.Alive()) {
+		err = context.Canceled
+	}
+	if err != nil {
+		mu.Unlock()
+		tell.Close()
+		cmd.Wait()
+		r.forget()
+		return err
+	}
+	_, _ = tell.WriteString("\n")
+	tell.Close()
 	if !r.Land {
 		running++
 		defer func() { mu.Lock(); running--; mu.Unlock() }()
 	}
 	mu.Unlock()
 
-	var err error
 	ended, stop := make(chan struct{}), ctx.Done()
 	go func() { err = cmd.Wait(); close(ended) }()
 	if r.Land {
@@ -105,9 +124,20 @@ func run(ctx context.Context, cmd *exec.Cmd, r *Record) error {
 	}
 	select {
 	case <-ended:
-		if r.Land || ctx.Err() == nil {
+		if r.Land {
 			r.forget()
 			return err
+		}
+		if ctx.Err() == nil {
+			if r.forget() {
+				return err
+			}
+			// A next start took the record, so it may have stopped the command:
+			// this answer is not the command's own.
+			if life.End != nil {
+				life.End()
+			}
+			return context.Canceled
 		}
 	case <-stop:
 	}
@@ -125,6 +155,26 @@ func run(ctx context.Context, cmd *exec.Cmd, r *Record) error {
 	return ctx.Err()
 }
 
+// hold starts cmd as a shell that becomes the command, with the same PID and
+// start time, once it reads a line from tell. It ends if tell is closed first.
+func hold(cmd *exec.Cmd) (tell *os.File, err error) {
+	if cmd.Err != nil {
+		return nil, cmd.Err
+	}
+	wait, tell, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer wait.Close()
+	cmd.Args = append([]string{"/bin/sh", "-c", `read -r go <&3 && exec 3<&- && exec "$@"`, "sh", cmd.Path}, cmd.Args[1:]...)
+	cmd.Path, cmd.ExtraFiles = "/bin/sh", []*os.File{wait}
+	if err := cmd.Start(); err != nil {
+		tell.Close()
+		return nil, err
+	}
+	return tell, nil
+}
+
 // Idle waits until this process runs no command that a stop ends.
 func Idle(wait time.Duration) bool {
 	for until := time.Now().Add(wait); ; time.Sleep(poll) {
@@ -137,9 +187,23 @@ func Idle(wait time.Duration) bool {
 	}
 }
 
-// Left reads the records of commands whose process did not see them end.
-func Left(folder string) []*Record {
-	names, _ := filepath.Glob(filepath.Join(folder, "*.json"))
+const (
+	recorded = ".json"
+	taken    = ".taken"
+)
+
+// Take takes over the records of commands whose process did not see them end.
+// From then on that process, if it is still there, accepts no result of theirs:
+// whatever a check answers to a stop by its new owner is not a pass. A record
+// that is gone by then is of a command that ended by itself.
+func Take(folder string) ([]*Record, error) {
+	names, _ := filepath.Glob(filepath.Join(folder, "*"+recorded))
+	for _, name := range names {
+		if err := os.Rename(name, strings.TrimSuffix(name, recorded)+taken); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+	names, _ = filepath.Glob(filepath.Join(folder, "*"+taken))
 	var out []*Record
 	for _, name := range names {
 		b, err := os.ReadFile(name)
@@ -148,7 +212,7 @@ func Left(folder string) []*Record {
 			out = append(out, r)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // Gone says whether the command has ended, and forgets it then. A land command
@@ -167,20 +231,28 @@ func (r *Record) Gone() bool {
 	return true
 }
 
-func (r *Record) save() {
+func (r *Record) save() error {
 	if r.path == "" {
-		return
+		return nil
 	}
 	b, _ := json.Marshal(r)
-	if os.MkdirAll(filepath.Dir(r.path), 0o700) == nil && os.WriteFile(r.path+".tmp", b, 0o600) == nil {
-		_ = os.Rename(r.path+".tmp", r.path)
+	err := os.MkdirAll(filepath.Dir(r.path), 0o700)
+	if err == nil {
+		err = os.WriteFile(r.path+".tmp", b, 0o600)
 	}
+	if err == nil {
+		err = os.Rename(r.path+".tmp", r.path)
+	}
+	if err != nil {
+		_ = os.Remove(r.path + ".tmp")
+		return fmt.Errorf("%w: %w", ErrNoRecord, err)
+	}
+	return nil
 }
 
-func (r *Record) forget() {
-	if r.path != "" {
-		_ = os.Remove(r.path)
-	}
+// forget removes the record, and says whether it was still this process's.
+func (r *Record) forget() bool {
+	return r.path == "" || !errors.Is(os.Remove(r.path), fs.ErrNotExist)
 }
 
 // End stops commands: it asks each one's own group to end and, after grace,
@@ -190,7 +262,7 @@ func End(records []*Record, grace time.Duration) []*Record {
 	all := list()
 	for _, r := range records {
 		found, _ := r.processes(all)
-		r.save() // a next start then knows them all
+		_ = r.save() // a next start then knows them all
 		if grace > 0 {
 			signal(found, syscall.SIGTERM, r.Leader.PID)
 		}
@@ -215,7 +287,7 @@ func End(records []*Record, grace time.Duration) []*Record {
 		}
 		if late && killed {
 			for _, r := range left {
-				r.save()
+				_ = r.save()
 			}
 			return left
 		}
