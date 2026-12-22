@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.22.1
+
+- When the contract names an extension that is off and a different one reviews Git changes, Close names both and says which to turn on or off.
+
 ## 0.22.0
 
 - Dev flow gives the independent review itself: a new read-only Codex or Claude Code session reviews the change and reports the verdict. Contracts keep `"provider": "review"`, and the Review extension is no longer needed.

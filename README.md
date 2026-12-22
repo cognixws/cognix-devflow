@@ -9,7 +9,7 @@ The engine never calls `go`, `npm` or `pytest` on its own: your project says
 which commands are its checks and which paths make each one run. Everything
 else is the same for every repository.
 
-Status: **0.22.0** — the `flow` engine, the agent side (tools for the eight
+Status: **0.22.1** — the `flow` engine, the agent side (tools for the eight
 agent CLIs, craft skills, the background process), the independent review and the **Dev flow**
 workspace page (Board, Queue, Checks, Activity), with "Set up with an agent" for a
 repository that has no contract yet, and **git protection** per clone
@@ -203,7 +203,7 @@ summary’s size limit. Dedupe records survive a Dev flow restart.
 | API 30 or later and missing, different or repeated marker | 403 before workspace lookup or action |
 | Host identity request fails | 502 before the action |
 
-Dev flow 0.22.0 requires host API 40 or later. The **Check**, **Close**,
+Dev flow 0.22.1 requires host API 40 or later. The **Check**, **Close**,
 **Land** and **Wait** agent tools send a one-use caller proof to the
 background process. The daemon verifies it and returns the agent,
 workspace, checkout, tool and arguments. Wait returns `not found` for
@@ -223,8 +223,8 @@ verdict, also when its own Close asked for the review.
 Choose Reviewer 1 and Reviewer 2 in Dev flow's settings in Extensions.
 Reviewer 2 reviews only when Reviewer 1 cannot. With nothing saved, Codex
 reviews first and then Claude Code, each with its own default model. A review
-uses that CLI's model quota. These settings are text fields for now, so type
-the values as they are here:
+uses that CLI's model quota. Where these settings are text fields, type the
+values as they are here:
 
 | Field | Values |
 |---|---|
@@ -287,7 +287,8 @@ Starting a new close can use another review attempt.
 | Field absent | Close runs the usual local checks. |
 | Local gate fails or strict mode finds missing documents | Fix the local issue before requesting review. |
 | The contract names another extension, and it is on | That extension reviews, not Dev flow. |
-| The contract names another extension, and it is off | Close stays incomplete and names it. Turn it on, or use `review`. |
+| The contract names another extension, it is off, and Dev flow reviews | Close stays incomplete and says so. Turn that extension on, or use `review`. |
+| The contract names another extension, it is off, and a different one that reviews Git changes is on | Close stays incomplete and names both. Turn the first on and the second off, or name the second in `provider`. |
 | The contract says `review`, and another extension that reviews Git changes is on | Close stays incomplete and names that extension. Turn it off, or name it in `provider`. |
 | Two other extensions that review Git changes are on | Close stays incomplete and names both. Turn one off. |
 | The reviewer cannot start | Close stays incomplete with the host's reason. |

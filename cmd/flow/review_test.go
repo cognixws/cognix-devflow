@@ -425,8 +425,9 @@ func TestProviderRefusal(t *testing.T) {
 		on   []string
 		says string
 	}{
-		{"checker", []string{"review"}, `Turn that extension on, or set review.provider to "review"`},
-		{"checker", nil, `asks for a review by "checker"`},
+		{"checker", []string{"review"}, `asks for a review by "checker", but Dev flow reviews Git changes in this workspace. Turn "checker" on in Extensions, or set review.provider to "review".`},
+		{"checker", []string{"other"}, `asks for a review by "checker", but the "other" extension reviews Git changes in this workspace. Turn "checker" on and "other" off in Extensions, or set review.provider to "other".`},
+		{"checker", nil, `asks for a review by "checker", which does not review Git changes in this workspace. Turn that extension on, or set review.provider to "review"`},
 		{"checker", []string{"checker", "other"}, "More than one extension reviews Git changes in this workspace: checker, other."},
 		{"review", nil, "Dev flow's review is not available in this workspace now."},
 		{"review", []string{"checker"}, `Turn it off in Extensions, or name it as review.provider`},

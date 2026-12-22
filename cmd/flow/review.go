@@ -179,6 +179,11 @@ func providerRefusal(want string, on []string) error {
 		return fmt.Errorf("More than one extension reviews Git changes in this workspace: %s. Turn off all but one in Extensions.", strings.Join(on, ", "))
 	case len(on) == 1 && want == "review":
 		return fmt.Errorf("The %q extension reviews Git changes in this workspace, but the contract asks for \"review\". Turn it off in Extensions, or name it as review.provider in the contract.", on[0])
+	case len(on) == 1 && on[0] == "review":
+		// Dev flow leaves the review to the other extension once it is on.
+		return fmt.Errorf("The contract asks for a review by %q, but Dev flow reviews Git changes in this workspace. Turn %q on in Extensions, or set review.provider to \"review\".", want, want)
+	case len(on) == 1:
+		return fmt.Errorf("The contract asks for a review by %q, but the %q extension reviews Git changes in this workspace. Turn %q on and %q off in Extensions, or set review.provider to %q.", want, on[0], want, on[0], on[0])
 	case want == "review":
 		return errors.New("Dev flow's review is not available in this workspace now. Check that Dev flow is on in Extensions, then close again.")
 	default:
