@@ -1,6 +1,6 @@
 ---
 name: quality-gate
-description: Before you say a change is done — run the Dev flow close, then the judgement checklist (one change, tests, decision table, dependencies, effect named, docs), then one independent review (the close tool's review provider when extensions.devflow.review is set, otherwise a fresh-context agent that did not write the code), and report PASS or FAIL honestly with its verdict verbatim.
+description: Before you say a change is done — run the Dev flow close, then the judgement checklist (one change, tests, decision table, dependencies, effect named, docs), then one independent review (the close tool's review when extensions.devflow.review is set, otherwise a fresh-context agent that did not write the code), and report PASS or FAIL honestly with its verdict verbatim.
 ---
 
 # Quality gate
@@ -47,7 +47,7 @@ Keep the run ID and check each member with Wait.
 **First, look at the project's contract.** When `extensions.devflow.review`
 is set (for example `{"provider": "review", "on": "close", "require":
 "PASS"}`), the **close** tool's review IS the independent review. Close
-asks the review provider for one check of HEAD and completes only when it
+asks for one review of HEAD and completes only when it
 passes. Do not start another reviewer: no subagent, no `claude -p`, no
 agent you create to stand in for it. Then:
 
@@ -55,13 +55,13 @@ agent you create to stand in for it. Then:
   fix each with a test that fails first, commit and close again;
 - a finding below it (P3 by default) passes; put it in the report with
   its note and fix it if cheap;
-- report the provider's verdict and run id **verbatim**;
-- if the review cannot start or the provider is down, report the error
+- report the review's verdict and run id **verbatim**;
+- if the review cannot start, report the error
   verbatim and stop: the person (or whoever assigned the task) decides.
   Never remove the `review` field to get through.
 
 Whoever assigned the task may still add a second opinion of their own;
-it does not replace the provider's verdict.
+it does not replace that verdict.
 
 **Without `extensions.devflow.review`**, start one independent review
 yourself, as below. Your own review misses what a fresh reader finds.
@@ -133,6 +133,6 @@ quality-gate: PASS (close ✓ tests +4 decision-table 6/6 changelog +1; review F
 quality-gate: FAIL (close: test failed — CartTotals.half_cent)
 ```
 
-Below the line, the review's verdict (and run id, with a review provider)
+Below the line, the review's verdict (and run id, when Close reviewed)
 and findings, verbatim, and any
 finding you dispute with your reason.

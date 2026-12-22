@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,27 +26,88 @@ func reviewBranch(t *testing.T, section string) string {
 	return dir
 }
 
-func TestReviewPermission(t *testing.T) {
+// The package declares what the host needs to let Dev flow give the review
+// it also asks for, and nothing that would let it report a verdict alone.
+func TestReviewManifest(t *testing.T) {
 	var m struct {
-		APIVersion  int
-		Permissions []string
-	}
-	b, err := os.ReadFile("../../picode-extension.json")
-	if err != nil || json.Unmarshal(b, &m) != nil || m.APIVersion < 38 {
-		t.Fatal("review needs checks API 38")
-	}
-	count := 0
-	for _, p := range m.Permissions {
-		if strings.HasPrefix(p, "checks:") {
-			if p != "checks:request" {
-				t.Fatal(p)
+		Version       string
+		APIVersion    int
+		Permissions   []string
+		Settings      []struct{ Key string }
+		CheckProvider struct {
+			ID                          string
+			Subjects, Reviewers         []string
+			SealedLaunch, AgentRequests bool
+			Paths                       struct{ Start, Cancel string }
+		}
+		Agent struct {
+			Capabilities []struct {
+				ID    string
+				Tools []struct {
+					ID, Description string
+					InputSchema     struct {
+						Properties struct {
+							Subject struct {
+								Properties struct{ Kind struct{ Enum []string } }
+							}
+						}
+					}
+				}
 			}
-			count++
 		}
 	}
-	if count != 1 {
-		t.Fatal("request permission missing")
+	b, err := os.ReadFile("../../picode-extension.json")
+	if err != nil || json.Unmarshal(b, &m) != nil {
+		t.Fatal("cannot read the manifest", err)
 	}
+	version, _ := os.ReadFile("../../VERSION")
+	if m.Version != strings.TrimSpace(string(version)) || m.APIVersion < 40 {
+		t.Errorf("version %s (VERSION %s) api %d", m.Version, version, m.APIVersion)
+	}
+	var checks []string
+	for _, p := range m.Permissions {
+		if strings.HasPrefix(p, "checks:") {
+			checks = append(checks, p)
+		}
+	}
+	slices.Sort(checks)
+	if !slices.Equal(checks, []string{"checks:provide", "checks:report", "checks:request"}) {
+		t.Error(checks)
+	}
+	kinds := []string{"git", "artifact", "file", "text"}
+	p := m.CheckProvider
+	if p.ID != "review" || !p.SealedLaunch || !p.AgentRequests || !slices.Equal(p.Subjects, kinds) || p.Paths.Start != "/check/start" || p.Paths.Cancel != "/check/cancel" {
+		t.Errorf("%+v", p)
+	}
+	if len(reviewBriefs) != len(kinds) {
+		t.Errorf("%d briefs", len(reviewBriefs))
+	}
+	for _, k := range kinds {
+		if reviewBriefs[k] == "" {
+			t.Errorf("no brief for %s", k)
+		}
+	}
+	for _, r := range p.Reviewers {
+		for _, field := range []string{"_cli", "_model", "_effort"} {
+			if !slices.ContainsFunc(m.Settings, func(s struct{ Key string }) bool { return s.Key == r+field }) {
+				t.Errorf("no setting %s%s", r, field)
+			}
+		}
+	}
+	if len(p.Reviewers) != 2 || len(m.Settings) != 6 {
+		t.Errorf("%d reviewers, %d settings", len(p.Reviewers), len(m.Settings))
+	}
+	for _, c := range m.Agent.Capabilities {
+		if c.ID != "review" {
+			continue
+		}
+		// Core caps capability tool descriptions at 1,000 bytes.
+		if len(c.Tools) != 1 || c.Tools[0].ID != "request-review" || len(c.Tools[0].Description) > 1000 || !slices.Equal(c.Tools[0].InputSchema.Properties.Subject.Properties.Kind.Enum, kinds) {
+			t.Errorf("%+v", c)
+		}
+		return
+	}
+	t.Error("no review capability")
 }
 
 func TestReviewStandalone(t *testing.T) {
@@ -64,7 +126,7 @@ func TestReviewClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PICODE_EXT_TOKEN", "test")
-	for _, kind := range []string{"strict", "strictMismatch", "waiver", "movedWaiver", "attempts", "stacked", "noRubric", "third", "pass", "page", "fix", "fail", "wrongRun", "wrongVersion", "wrongProvider", "wrongBranch", "missing", "multiple", "noGrant", "wrongAgent", "sharedPage", "unsigned", "changedHead", "revoked", "trustLost", "branchRemoval", "branchAddition", "checksFailed", "empty", "restart", "refused", "refusedBare"} {
+	for _, kind := range []string{"strict", "strictMismatch", "waiver", "movedWaiver", "attempts", "stacked", "noRubric", "third", "pass", "page", "fix", "fail", "wrongRun", "wrongVersion", "wrongProvider", "wrongBranch", "missing", "otherAnswers", "multiple", "noGrant", "wrongAgent", "sharedPage", "unsigned", "changedHead", "revoked", "trustLost", "branchRemoval", "branchAddition", "checksFailed", "empty", "restart", "refused", "refusedBare"} {
 		t.Run(kind, func(t *testing.T) {
 			section := reviewSection
 			if strings.HasPrefix(kind, "strict") {
@@ -116,6 +178,9 @@ func TestReviewClose(t *testing.T) {
 					providers := []string{"review"}
 					if kind == "missing" || kind == "revoked" && reads.Load() > 0 {
 						providers = nil
+					}
+					if kind == "otherAnswers" {
+						providers = []string{"checker"}
 					}
 					if kind == "multiple" {
 						providers = append(providers, "other")
@@ -249,8 +314,10 @@ func TestReviewClose(t *testing.T) {
 				t.Fatal(string(run.Result))
 			}
 			if want := map[string]string{
-				"refused":     "Review could not start (host 409): No eligible reviewer from another [31m vendor is available.",
-				"refusedBare": "Review could not start (host 502): check unavailable",
+				"otherAnswers": "The \"checker\" extension reviews Git changes in this workspace, but the contract asks for \"review\". Turn it off in Extensions, or name it as review.provider in the contract.",
+				"multiple":     "More than one extension reviews Git changes in this workspace: review, other. Turn off all but one in Extensions.",
+				"refused":      "Review could not start (host 409): No eligible reviewer from another [31m vendor is available.",
+				"refusedBare":  "Review could not start (host 502): check unavailable",
 			}[kind]; want != "" {
 				var out closeOut
 				if json.Unmarshal(run.Result, &out) != nil || len(out.Findings) == 0 || out.Findings[len(out.Findings)-1].Message != want {
@@ -266,7 +333,7 @@ func TestReviewClose(t *testing.T) {
 			}
 			want := int32(1)
 			switch kind {
-			case "strictMismatch", "missing", "multiple", "noGrant", "wrongAgent", "sharedPage", "unsigned", "branchRemoval", "branchAddition", "checksFailed":
+			case "strictMismatch", "missing", "otherAnswers", "multiple", "noGrant", "wrongAgent", "sharedPage", "unsigned", "branchRemoval", "branchAddition", "checksFailed":
 				want = 0
 			}
 			if requests.Load() != want {
@@ -348,6 +415,26 @@ func TestBoardReviewHead(t *testing.T) {
 	run.State = "done"
 	git(t, dir, "commit", "--allow-empty", "-qm", "B")
 	check(false)
+}
+
+// A contract may name another extension's review: only that name matters, and
+// each refusal says what to change.
+func TestProviderRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		want string
+		on   []string
+		says string
+	}{
+		{"checker", []string{"review"}, `Turn that extension on, or set review.provider to "review"`},
+		{"checker", nil, `asks for a review by "checker"`},
+		{"checker", []string{"checker", "other"}, "More than one extension reviews Git changes in this workspace: checker, other."},
+		{"review", nil, "Dev flow's review is not available in this workspace now."},
+		{"review", []string{"checker"}, `Turn it off in Extensions, or name it as review.provider`},
+	} {
+		if got := providerRefusal(tc.want, tc.on).Error(); !strings.Contains(got, tc.says) {
+			t.Errorf("%s with %v on: %s", tc.want, tc.on, got)
+		}
+	}
 }
 
 type timeoutErr struct{}

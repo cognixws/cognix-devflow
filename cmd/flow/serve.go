@@ -111,6 +111,18 @@ func cmdServe(args []string, stdout io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "flow serve on 127.0.0.1:%d\n", info.Port)
+	srv := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	go func() { <-ctx.Done(); srv.Close() }()
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// routes are the calls the daemon and the agents' tools make to the process.
+func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /runs", s.auth(s.start))
 	mux.HandleFunc("GET /page/workspaces", s.pageWorkspaces)
@@ -121,15 +133,10 @@ func cmdServe(args []string, stdout io.Writer) error {
 	mux.HandleFunc("GET /page/queue", s.page(s.pageQueue))
 	mux.HandleFunc("POST /page/queue", s.page(s.pageQueueChange))
 	mux.HandleFunc("POST /page/run", s.page(s.pageRun))
+	mux.HandleFunc("POST /check/start", s.checkStart)
+	mux.HandleFunc("POST /check/cancel", s.checkCancel)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-	go func() { <-ctx.Done(); srv.Close() }()
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	return mux
 }
 
 func (s *server) runDir() string { return filepath.Join(s.data, "runs") }

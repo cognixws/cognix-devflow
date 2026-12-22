@@ -55,6 +55,11 @@ func cmdToolsExec(stdin io.Reader, stdout io.Writer) error {
 	if err := json.NewDecoder(io.LimitReader(stdin, 1<<20)).Decode(&req); err != nil {
 		return writeTool(stdout, toolError("Malformed request: "+err.Error()))
 	}
+	if req.Protocol == "picode-tools/1" && req.Capability == "review" && req.Tool == "request-review" {
+		// The host reads the arguments itself, checks the caller and files
+		// the request once the tool answers with this mark.
+		return writeTool(stdout, toolResult{Content: []toolContent{}, StructuredContent: map[string]any{"picode/request-review": true}})
+	}
 	if req.Protocol != "picode-tools/1" || req.Capability != "flow" {
 		return writeTool(stdout, toolError("Unknown tool."))
 	}

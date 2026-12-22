@@ -25,10 +25,16 @@ import (
 // each call with the proxy secret. The page only reads: nothing it asks runs
 // a project's command.
 
+// fromHost says whether the daemon made this call: only it has the proxy
+// secret. An unset secret matches nothing.
+func fromHost(r *http.Request) bool {
+	want := os.Getenv("PICODE_EXT_PROXY_SECRET")
+	return want != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-PiCode-Proxy-Secret")), []byte(want)) == 1
+}
+
 func (s *server) page(h func(w http.ResponseWriter, r *http.Request, ws pageWorkspace)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		want := os.Getenv("PICODE_EXT_PROXY_SECRET")
-		if want == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-PiCode-Proxy-Secret")), []byte(want)) != 1 {
+		if !fromHost(r) {
 			pageErr(w, http.StatusForbidden, "Use the COGNIX[WS] page relay.")
 			return
 		}
@@ -62,8 +68,7 @@ func (s *server) page(h func(w http.ResponseWriter, r *http.Request, ws pageWork
 // pageWorkspaces lists the workspaces the Dev flow is on in, for a page
 // opened without one (its Apps tile).
 func (s *server) pageWorkspaces(w http.ResponseWriter, r *http.Request) {
-	want := os.Getenv("PICODE_EXT_PROXY_SECRET")
-	if want == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-PiCode-Proxy-Secret")), []byte(want)) != 1 {
+	if !fromHost(r) {
 		pageErr(w, http.StatusForbidden, "Use the COGNIX[WS] page relay.")
 		return
 	}

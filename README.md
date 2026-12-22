@@ -9,8 +9,8 @@ The engine never calls `go`, `npm` or `pytest` on its own: your project says
 which commands are its checks and which paths make each one run. Everything
 else is the same for every repository.
 
-Status: **0.20.0** — the `flow` engine, the agent side (tools for the eight
-agent CLIs, craft skills, the background process) and the **Dev flow**
+Status: **0.22.0** — the `flow` engine, the agent side (tools for the eight
+agent CLIs, craft skills, the background process), the independent review and the **Dev flow**
 workspace page (Board, Queue, Checks, Activity), with "Set up with an agent" for a
 repository that has no contract yet, and **git protection** per clone
 (`flow hooks on|off|check`; turned on from the page). Design:
@@ -38,7 +38,7 @@ Skills (`quality-gate`, `handoff-note`, `decision-record`, `decision-table`,
 `diagnosing-bugs`, `failure-review`, `ui-review`, `dev-flow-setup`) ride the launch on the CLIs
 that take them; nothing is written to your repository. `quality-gate` ends
 with one independent review: with `extensions.devflow.review` set, it is
-the close tool's review provider, reported verbatim with its run id;
+the close tool's review, reported verbatim with its run id;
 without it, the builder hands the diff and a fixed brief to a
 fresh-context agent that did not write the code, and reports its findings
 verbatim. `ui-review` captures every state once at the surface's primary
@@ -203,7 +203,7 @@ summary’s size limit. Dedupe records survive a Dev flow restart.
 | API 30 or later and missing, different or repeated marker | 403 before workspace lookup or action |
 | Host identity request fails | 502 before the action |
 
-Dev flow 0.20.0 requires host API 38 or later. The **Check**, **Close**,
+Dev flow 0.22.0 requires host API 40 or later. The **Check**, **Close**,
 **Land** and **Wait** agent tools send a one-use caller proof to the
 background process. The daemon verifies it and returns the agent,
 workspace, checkout, tool and arguments. Wait returns `not found` for
@@ -212,13 +212,56 @@ token alone cannot identify an agent. A process with unrestricted access
 to the same operating system account can still interfere with other
 processes or steal a live credential.
 
+### Independent review
+
+Dev flow answers the check `review`. COGNIX[WS] chooses the reviewer from
+your settings, copies the work into a read-only session of a new Codex or
+Claude Code agent and takes the verdict from that session alone. Dev flow
+writes the brief and asks for the launch. Its process cannot give a
+verdict, also when its own Close asked for the review.
+
+Choose Reviewer 1 and Reviewer 2 in Dev flow's settings in Extensions.
+Reviewer 2 reviews only when Reviewer 1 cannot. With nothing saved, Codex
+reviews first and then Claude Code, each with its own default model. A review
+uses that CLI's model quota. These settings are text fields for now, so type
+the values as they are here:
+
+| Field | Values |
+|---|---|
+| Reviewer | `codex` or `claude-code`. Reviewer 2 can be empty: no second reviewer |
+| Model | A model name that CLI accepts, or empty for its default |
+| Effort for `claude-code` | `low`, `medium`, `high`, `xhigh`, `max`, or empty for its default |
+| Effort for `codex` | `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent`, or empty for its default. Not every model takes every one |
+
+COGNIX[WS] skips a reviewer whose CLI or effort is not in this table, and
+Reviewer 2 reviews instead. When neither can review, Close says why.
+
+A review starts in two ways:
+
+- **Close**, when the project's contract asks for it (below).
+- **`request_review`**, for an agent with the **Request review** tool on. It
+  reviews a Git change, an artifact version, a file or a text, and needs no
+  contract.
+
+| Extensions on in the workspace | Who reviews |
+|---|---|
+| Dev flow 0.22 or later, with or without the Review extension | Dev flow |
+| Dev flow 0.22 or later, and another extension with a Git review of its own | That extension alone |
+| Dev flow 0.21 or earlier, and Review | Review |
+| Dev flow 0.21 or earlier alone | Nobody: a Close that requires review stays incomplete |
+
+Where another extension reviews, Dev flow gives no review at all: not of
+artifacts, files or text either, even when that extension reviews only Git
+changes. Turning it off brings Dev flow's reviews back.
+
+The update to 0.22 copies the reviewers and the **Request review** choices
+from the Review extension when it is installed. Keep Review installed until
+then: removing it deletes its saved reviewers.
+
 ### Require a review at Close
 
-Install a Git review provider and enable it in the workspace. Review 0.1
-requires host API 37. Allow Dev flow to request checks and read the
-results when installing or updating it. To enable the module, add this
-field inside `extensions.devflow`, commit the change and trust the project
-in **Settings → Scripts**.
+To make Close wait for a review, add this field inside `extensions.devflow`,
+commit the change and trust the project in **Settings → Scripts**.
 
 ```json
 "review": {"provider": "review", "on": "close", "require": "PASS"}
@@ -230,17 +273,24 @@ trust the change in Settings → Scripts. Omitting a required severity,
 adding another value or repeating one is an error. Dev flow files project
 trust notices in **Needs you** and names the workspace in each title when available. Only Trust in Settings grants trust.
 
-Use the installed provider's ID. Each attempt can use model quota. The
-person can start Close on the Board for a worktree with one builder. The
-agent's Close tool uses its own checkout. After 40 seconds, use **wait**
-with the returned Dev flow run ID. Starting a new close can use another
-review attempt.
+`provider` names the check, not the extension: `review` is the one Dev flow
+gives, and contracts written for the Review extension keep working. To use
+another extension's Git review, put its ID there.
+
+Each attempt can use model quota. The person can start Close on the Board
+for a worktree with one builder. The agent's Close tool uses its own
+checkout. After 40 seconds, use **wait** with the returned Dev flow run ID.
+Starting a new close can use another review attempt.
 
 | Situation | Result |
 |---|---|
 | Field absent | Close runs the usual local checks. |
 | Local gate fails or strict mode finds missing documents | Fix the local issue before requesting review. |
-| Provider absent or more than one provider enabled | Install and enable just the configured provider. |
+| The contract names another extension, and it is on | That extension reviews, not Dev flow. |
+| The contract names another extension, and it is off | Close stays incomplete and names it. Turn it on, or use `review`. |
+| The contract says `review`, and another extension that reviews Git changes is on | Close stays incomplete and names that extension. Turn it off, or name it in `provider`. |
+| Two other extensions that review Git changes are on | Close stays incomplete and names both. Turn one off. |
+| The reviewer cannot start | Close stays incomplete with the host's reason. |
 | Review running | Dev flow reads the assigned check from COGNIX[WS] until it finishes or the deadline expires. |
 | PASS for the same provider, review ID, Git branch, base and HEAD | Close succeeds after rechecking the trusted project, builder and clean checkout. |
 | P3 alone with full coverage | The builder receives the notes. Close passes unless the project also blocks P3. |

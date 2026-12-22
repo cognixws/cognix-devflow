@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.0
+
+- Dev flow gives the independent review itself: a new read-only Codex or Claude Code session reviews the change and reports the verdict. Contracts keep `"provider": "review"`, and the Review extension is no longer needed.
+- Choose Reviewer 1 and Reviewer 2 in Dev flow's settings. They are text fields in this version: the README lists the values. The page with a picker for each CLI, model and effort comes in a later version. When Review is installed, the update copies its reviewers and its **Request review** choices. Keep Review installed until after the update.
+- Agents with the **Request review** tool can ask for a review of a Git change, an artifact version, a file or a text.
+- Where another extension with a Git review of its own is on, that extension reviews and Dev flow does not, also for artifacts, files and text. Close says what to change when the contract names a different one.
+- The update asks for five new permissions. Requires host API 40.
+
 ## 0.21.0
 
 - Status and Land show reviewed branches ready to batch and the queue's wait reason. Send `branches` to Land for one queue position and a receipt for each selected branch.

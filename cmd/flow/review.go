@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/cognixws/cognix-devflow/internal/contract"
@@ -94,7 +95,7 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 			return "", errors.New("Check the Dev flow permission to request checks in Extensions.")
 		}
 		if len(providers) != 1 || providers[0] != provider {
-			return "", fmt.Errorf("Install and enable %s as the only Git review provider in this workspace.", provider)
+			return "", providerRefusal(provider, providers)
 		}
 		builder, err := reviewBuilder(host, run, req)
 		if err != nil {
@@ -158,13 +159,30 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 				out.Review.Verdict = record.Verdict
 				return fmt.Errorf("Review returned %s. Check the findings sent to the builder.", record.Verdict)
 			}
-			return errors.New("Review ended without PASS. Check the provider and the builder’s messages.")
+			return errors.New("Review ended without PASS. Check the builder’s messages.")
 		}
 		select {
 		case <-ctx.Done():
 			return errors.New("The review deadline passed without a verdict.")
 		case <-time.After(2 * time.Second):
 		}
+	}
+}
+
+// providerRefusal says why the extension the contract names does not answer
+// here, and what to change. COGNIX[WS] lists who reviews Git changes in the
+// workspace: "review" is Dev flow's own, which leaves them to another
+// extension that is on.
+func providerRefusal(want string, on []string) error {
+	switch {
+	case len(on) > 1:
+		return fmt.Errorf("More than one extension reviews Git changes in this workspace: %s. Turn off all but one in Extensions.", strings.Join(on, ", "))
+	case len(on) == 1 && want == "review":
+		return fmt.Errorf("The %q extension reviews Git changes in this workspace, but the contract asks for \"review\". Turn it off in Extensions, or name it as review.provider in the contract.", on[0])
+	case want == "review":
+		return errors.New("Dev flow's review is not available in this workspace now. Check that Dev flow is on in Extensions, then close again.")
+	default:
+		return fmt.Errorf("The contract asks for a review by %q, which does not review Git changes in this workspace. Turn that extension on, or set review.provider to \"review\" to use Dev flow's.", want)
 	}
 }
 

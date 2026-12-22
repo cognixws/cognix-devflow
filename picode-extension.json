@@ -2,10 +2,10 @@
   "id": "devflow",
   "formerly": ["picode-devflow"],
   "name": "Dev flow",
-  "version": "0.21.0",
-  "apiVersion": 38,
+  "version": "0.22.0",
+  "apiVersion": 40,
   "publisher": "COGNIX[WS]",
-  "description": "The development flow for any stack: one worktree per agent, the checks each change needs, a close that lists what is still owed, handoff notes, debts and decision records. Your project binds it to its own commands in .picode.json.",
+  "description": "The development flow for any stack: one worktree per agent, the checks each change needs, an independent review, a close that lists what is still owed, handoff notes, debts and decision records. Your project binds it to its own commands in .picode.json.",
   "icon": "icons/devflow.svg",
   "process": {
     "command": "/bin/sh",
@@ -214,6 +214,76 @@
             }
           }
         ]
+      },
+      {
+        "id": "review",
+        "label": "Request review",
+        "description": "Independent review of your work by a new read-only session. Each request uses model quota.",
+        "tools": [
+          {
+            "id": "request-review",
+            "description": "Request independent review of your work or a child agent's work. Git: give the branch in ref and the full merge-base..HEAD range in version. Artifact: its id in ref and optionally a version number (default live); you must have written that version, and findings become comments on it. File: a path inside your folder in ref. Text: the text in text and a short label in ref. File and text findings come back to you as a message. Always give done_when. Use labels [security] for security review, recheck for a previous FIX of the same subject, or dispute with a FIX ID and done_when as the reason.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "done_when"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "subject": {
+                  "type": "object",
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "git",
+                        "artifact",
+                        "file",
+                        "text"
+                      ]
+                    },
+                    "ref": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string",
+                      "maxLength": 49152
+                    }
+                  }
+                },
+                "done_when": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 10000
+                },
+                "builder": {
+                  "type": "string"
+                },
+                "labels": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 64
+                  },
+                  "maxItems": 16
+                },
+                "recheck": {
+                  "type": "string"
+                },
+                "dispute": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
       }
     ],
     "skills": [
@@ -235,7 +305,9 @@
     "merge:request",
     "messages:send",
     "inbox:write",
-    "checks:request"
+    "checks:request",
+    "checks:provide",
+    "checks:report"
   ],
   "ui": {
     "pages": [
@@ -245,6 +317,69 @@
         "path": "ui/index.html"
       }
     ]
+  },
+  "settings": [
+    {
+      "key": "reviewer1_cli",
+      "label": "Reviewer 1",
+      "type": "text",
+      "default": "codex",
+      "description": "The CLI that reviews first: codex or claude-code. Each review uses its model quota."
+    },
+    {
+      "key": "reviewer1_model",
+      "label": "Reviewer 1 model",
+      "type": "text",
+      "default": "",
+      "description": "Empty uses the CLI's default model."
+    },
+    {
+      "key": "reviewer1_effort",
+      "label": "Reviewer 1 effort",
+      "type": "text",
+      "default": "",
+      "description": "low, medium, high, xhigh or max. Empty uses the CLI's default effort."
+    },
+    {
+      "key": "reviewer2_cli",
+      "label": "Reviewer 2",
+      "type": "text",
+      "default": "claude-code",
+      "description": "Reviews only when Reviewer 1 cannot: codex, claude-code, or empty for none."
+    },
+    {
+      "key": "reviewer2_model",
+      "label": "Reviewer 2 model",
+      "type": "text",
+      "default": "",
+      "description": "Empty uses the CLI's default model."
+    },
+    {
+      "key": "reviewer2_effort",
+      "label": "Reviewer 2 effort",
+      "type": "text",
+      "default": "",
+      "description": "low, medium, high, xhigh or max. Empty uses the CLI's default effort."
+    }
+  ],
+  "checkProvider": {
+    "id": "review",
+    "subjects": [
+      "git",
+      "artifact",
+      "file",
+      "text"
+    ],
+    "sealedLaunch": true,
+    "agentRequests": true,
+    "reviewers": [
+      "reviewer1",
+      "reviewer2"
+    ],
+    "paths": {
+      "start": "/check/start",
+      "cancel": "/check/cancel"
+    }
   },
   "contributes": {
     "inboxTypes": [{"id": "project-trust", "label": "Project trust", "needsYou": true}],
