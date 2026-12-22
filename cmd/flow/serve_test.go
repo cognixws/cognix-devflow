@@ -21,6 +21,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv("FLOW_TEST_AS_CLI") == "1" {
 		os.Exit(runMain(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
+	hostapi.Patience, hostapi.Pause = 200*time.Millisecond, 10*time.Millisecond
 	os.Exit(m.Run())
 }
 

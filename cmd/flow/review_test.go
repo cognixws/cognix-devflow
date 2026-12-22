@@ -315,7 +315,7 @@ func TestReviewClose(t *testing.T) {
 			}
 			if want := map[string]string{
 				"otherAnswers": "The \"checker\" extension reviews Git changes in this workspace, but the contract asks for \"review\". Turn it off in Extensions, or name it as review.provider in the contract.",
-				"multiple":     "More than one extension reviews Git changes in this workspace: review, other. Turn off all but one in Extensions.",
+				"multiple":     "More than one extension reviews Git changes in this workspace: review, other. The contract names \"review\": keep it on and turn off the rest in Extensions.",
 				"refused":      "Review could not start (host 409): No eligible reviewer from another [31m vendor is available.",
 				"refusedBare":  "Review could not start (host 502): check unavailable",
 			}[kind]; want != "" {
@@ -420,20 +420,25 @@ func TestBoardReviewHead(t *testing.T) {
 // A contract may name another extension's review: only that name matters, and
 // each refusal says what to change.
 func TestProviderRefusal(t *testing.T) {
+	several := "More than one extension reviews Git changes in this workspace: one, other. "
 	for _, tc := range []struct {
-		want string
-		on   []string
-		says string
+		name, want string
+		on         []string
+		says       string
 	}{
-		{"checker", []string{"review"}, `asks for a review by "checker", but Dev flow reviews Git changes in this workspace. Turn "checker" on in Extensions, or set review.provider to "review".`},
-		{"checker", []string{"other"}, `asks for a review by "checker", but the "other" extension reviews Git changes in this workspace. Turn "checker" on and "other" off in Extensions, or set review.provider to "other".`},
-		{"checker", nil, `asks for a review by "checker", which does not review Git changes in this workspace. Turn that extension on, or set review.provider to "review"`},
-		{"checker", []string{"checker", "other"}, "More than one extension reviews Git changes in this workspace: checker, other."},
-		{"review", nil, "Dev flow's review is not available in this workspace now."},
-		{"review", []string{"checker"}, `Turn it off in Extensions, or name it as review.provider`},
+		// "checker" can be off, misspelled, not installed, or review only
+		// texts: the list tells none of these apart.
+		{"another, Dev flow reviews", "checker", []string{"review"}, `The contract asks for a review by "checker", but Dev flow reviews Git changes in this workspace. Set review.provider to "review" in the contract. To use "checker", check in Extensions that it is installed, reviews Git changes and is on.`},
+		{"another, a third one reviews", "checker", []string{"other"}, `The contract asks for a review by "checker", but the "other" extension reviews Git changes in this workspace. Set review.provider to "other" in the contract. To use "checker", check in Extensions that it is installed, reviews Git changes and is on, and turn "other" off.`},
+		{"another, nobody reviews", "checker", nil, `The contract asks for a review by "checker", but no extension reviews Git changes in this workspace now. Check in Extensions that "checker" is installed, reviews Git changes and is on.`},
+		{"several, one is named", "other", []string{"one", "other"}, several + `The contract names "other": keep it on and turn off the rest in Extensions.`},
+		{"several, none is named", "checker", []string{"one", "other"}, several + `The contract names "checker", which is not one of them. Keep one on, turn off the rest in Extensions, and set review.provider to the one you keep.`},
+		{"several, Dev flow is named", "review", []string{"one", "other"}, several + `The contract asks for Dev flow's review, "review", which needs all of them off. Turn them off in Extensions, or keep one on and set review.provider to it.`},
+		{"Dev flow, not available", "review", nil, "Dev flow's review is not available in this workspace now. Check that Dev flow is on in Extensions, then close again."},
+		{"Dev flow, another reviews", "review", []string{"checker"}, `The "checker" extension reviews Git changes in this workspace, but the contract asks for "review". Turn it off in Extensions, or name it as review.provider in the contract.`},
 	} {
-		if got := providerRefusal(tc.want, tc.on).Error(); !strings.Contains(got, tc.says) {
-			t.Errorf("%s with %v on: %s", tc.want, tc.on, got)
+		if got := providerRefusal(tc.want, tc.on).Error(); got != tc.says {
+			t.Errorf("%s:\n got %s\nwant %s", tc.name, got, tc.says)
 		}
 	}
 }

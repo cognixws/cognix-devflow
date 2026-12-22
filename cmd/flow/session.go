@@ -35,6 +35,7 @@ type session struct {
 	dirty    []string
 	changed  []string // base..head
 	selected scope.Selection
+	ctx      context.Context // stops the checks when it ends
 
 	changedDuringChecks bool
 }
@@ -63,7 +64,7 @@ func openSessionIn(dir string, withUncommitted bool, target string) (*session, e
 	if target != "" {
 		c.Main = target
 	}
-	s := &session{repo: r, c: c, branch: r.Branch()}
+	s := &session{repo: r, c: c, branch: r.Branch(), ctx: context.Background()}
 	if s.head, err = r.Head(); err != nil {
 		return nil, fmt.Errorf("no commit yet: %w", err)
 	}
@@ -178,7 +179,10 @@ func (s *session) runChecks(names []string, allowReuse bool, changed []string) [
 		if ch.TimeoutMin > 0 {
 			timeout = time.Duration(ch.TimeoutMin) * time.Minute
 		}
-		res := runner.Run(context.Background(), runner.Spec{
+		if s.ctx.Err() != nil {
+			return out
+		}
+		res := runner.Run(s.ctx, runner.Spec{
 			Name: name, Command: cmdline, Dir: s.repo.Root, ObserveCheckout: s.observeCheckout,
 			LogPath: filepath.Join(runDir, name+".log"),
 			JUnit:   ch.JUnit, Timeout: timeout, Quarantine: quar,

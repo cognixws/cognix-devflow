@@ -92,6 +92,19 @@ func (c *Client) ReadCheck(ctx context.Context, provider, id string) (CheckRun, 
 }
 
 func (c *Client) check(ctx context.Context, method, path string, body []byte, status int) (CheckRun, error) {
+	again := away
+	if method != http.MethodGet {
+		again = unsent
+	}
+	var run CheckRun
+	err := c.patiently(ctx, again, func() (err error) {
+		run, err = c.checkOnce(ctx, method, path, body, status)
+		return err
+	})
+	return run, err
+}
+
+func (c *Client) checkOnce(ctx context.Context, method, path string, body []byte, status int) (CheckRun, error) {
 	// Only a request waits for the repository copy.
 	var wait time.Duration
 	if method == http.MethodPost {
@@ -146,7 +159,10 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 func checkRecord(body io.Reader) (CheckRun, error) {
 	var out struct{ Run CheckRun }
 	data, err := io.ReadAll(io.LimitReader(body, 65537))
-	if err != nil || len(data) > 65536 || json.Unmarshal(data, &out) != nil {
+	if err != nil {
+		return CheckRun{}, &url.Error{Op: "Read", URL: "checks", Err: err}
+	}
+	if len(data) > 65536 || json.Unmarshal(data, &out) != nil {
 		return CheckRun{}, errors.New("invalid check record")
 	}
 	return out.Run, nil

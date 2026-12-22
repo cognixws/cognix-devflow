@@ -37,6 +37,8 @@ type Run struct {
 	QueueInfo *queueInfo `json:"queueInfo,omitempty"` // response only
 
 	person       bool            // only the requester may share a pending run
+	resume       *resume         // while a check or close runs; see resume.go
+	cut          bool            // stopped with the process: it has no result
 	ID           string          `json:"id"`
 	Kind         string          `json:"kind"`
 	WorkDir      string          `json:"workDir"`
@@ -68,6 +70,9 @@ type server struct {
 	runs           map[string]*Run
 	done           map[string]chan struct{}
 	lands          map[string][]*Run
+	stop           chan struct{} // closed when the process is told to stop
+	resumed        chan struct{} // closed when every run that went on has had its slot
+	children       map[*os.Process]bool
 }
 
 // serveInfo is what tool calls read to reach the process.
@@ -92,11 +97,11 @@ func cmdServe(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	s := &server{data: *data, exe: exe, sem: make(chan struct{}, max(1, *parallel)), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	s := &server{data: *data, exe: exe, sem: make(chan struct{}, max(1, *parallel)), runs: map[string]*Run{}, done: map[string]chan struct{}{}, stop: make(chan struct{})}
 	if err := os.MkdirAll(s.runDir(), 0o755); err != nil {
 		return err
 	}
-	s.load()
+	cut := s.load()
 	tok := make([]byte, 32)
 	rand.Read(tok)
 	s.token = hex.EncodeToString(tok)
@@ -111,10 +116,11 @@ func cmdServe(args []string, stdout io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "flow serve on 127.0.0.1:%d\n", info.Port)
+	s.goOn(cut)
 	srv := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	go func() { <-ctx.Done(); srv.Close() }()
+	go func() { <-ctx.Done(); s.stopRuns(); srv.Close() }()
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -141,30 +147,37 @@ func (s *server) routes() http.Handler {
 
 func (s *server) runDir() string { return filepath.Join(s.data, "runs") }
 
-// load reads earlier runs; one still marked running was cut by a restart.
-func (s *server) load() {
+// load reads earlier runs. One still marked running was cut by a restart: it
+// returns those that can go on and marks the others interrupted.
+func (s *server) load() (cut []*Run) {
+	now := time.Now().UTC()
 	ents, _ := os.ReadDir(s.runDir())
 	for _, e := range ents {
 		b, err := os.ReadFile(filepath.Join(s.runDir(), e.Name()))
 		if err != nil {
 			continue
 		}
-		var r Run
-		if json.Unmarshal(b, &r) != nil || r.ID == "" {
+		r, ok := readRun(b)
+		if !ok {
 			continue
 		}
-		if r.State == "running" {
-			r.State, r.Position = "interrupted", 0
-			now := time.Now().UTC()
-			r.EndedAt = &now
-			s.save(&r)
+		switch {
+		case r.resumable(now):
+			r.resume.Times++
+			r.person = r.resume.Person
+			s.save(r)
+			cut = append(cut, r)
+		case r.State == "running":
+			r.State, r.Position, r.EndedAt, r.resume = "interrupted", 0, &now, nil
+			s.save(r)
 		}
-		s.runs[r.ID] = &r
+		s.runs[r.ID] = r
 	}
+	return cut
 }
 
 func (s *server) save(r *Run) {
-	b, _ := json.Marshal(r)
+	b, _ := json.Marshal(savedRun{r, r.resume})
 	_ = writeAtomic(filepath.Join(s.runDir(), r.ID+".json"), b, 0o644)
 }
 
@@ -318,11 +331,15 @@ func (s *server) startRun(req startReq) *Run {
 			run.owners[m.Branch] = m.owner
 		}
 	}
+	if req.Kind != "land" {
+		run.resume = &resume{Person: req.person, Project: req.admitted}
+	}
 	s.runs[id] = run
 	done := make(chan struct{})
 	s.done[id] = done
-	var previous chan struct{}
+	previous := s.resumed
 	if req.Kind == "land" {
+		previous = nil // lands have a queue of their own
 		if s.lands == nil {
 			s.lands = map[string][]*Run{}
 		}
@@ -353,12 +370,19 @@ func (s *server) execute(run *Run, done, previous chan struct{}, request startRe
 			finished.ExitCode = 1
 			finished.Stderr = fmt.Sprintf("run panicked: %v", failure)
 		}
+		if finished.cut {
+			return // its file still says running: the next start decides
+		}
 		now := time.Now().UTC()
-		finished.State, finished.EndedAt, finished.Position = "done", &now, 0
+		finished.State, finished.EndedAt, finished.Position, finished.resume = "done", &now, 0, nil
 		s.finishRun(run, done, request.repository, finished)
 	}()
 	s.sem <- struct{}{}
 	defer func() { <-s.sem }()
+	if s.isStopping() {
+		finished.cut = true
+		return
+	}
 
 	command(&finished, request)
 }
@@ -389,7 +413,7 @@ func (s *server) runCommand(finished *Run, request startReq) {
 	args := append([]string{"--json"}, finished.Args...)
 	var stdout, stderr bytes.Buffer
 	var err error
-	project, err := s.workspaceProject(finished.Workspace)
+	project, err := s.waitProject(finished.Workspace)
 	if err != nil {
 		finished.ExitCode, finished.Stderr = 1, err.Error()
 		return
@@ -411,7 +435,9 @@ func (s *server) runCommand(finished *Run, request startReq) {
 			cmd.Env = append(cmd.Env, "PICODE_CLOSE_MARKER="+filepath.Base(marker.Name()))
 		}
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		err = cmd.Run()
+		if finished.cut, err = s.runChild(cmd); finished.cut {
+			return
+		}
 	}
 	if err != nil {
 		var landExit exitError

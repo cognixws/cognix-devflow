@@ -52,7 +52,10 @@ type Result struct {
 	Reused      bool          `json:"reused,omitempty"`
 }
 
-// Run runs the spec.
+// StopGrace is how long a stopped check has to end by itself.
+var StopGrace = 8 * time.Second
+
+// Run runs the spec. When ctx ends, the check is stopped and not retried.
 func Run(ctx context.Context, s Spec) Result {
 	start := time.Now()
 	if s.Timeout <= 0 {
@@ -72,7 +75,7 @@ func Run(ctx context.Context, s Spec) Result {
 
 	ok, timedOut := once(ctx, s, log, 1)
 	first := failedTests(s)
-	if !ok && !timedOut && !s.NoRetry {
+	if !ok && !timedOut && !s.NoRetry && ctx.Err() == nil {
 		if s.ObserveCheckout != nil {
 			s.ObserveCheckout()
 		}
@@ -127,9 +130,25 @@ func once(ctx context.Context, s Spec, log io.Writer, attempt int) (ok, timedOut
 	cmd.Env = append(childenv.Project(), s.Env...)
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.Cancel = func() error {
+		if errors.Is(cctx.Err(), context.DeadlineExceeded) {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		// The run is being stopped. A check may keep commands in groups of
+		// its own, which only it can stop, so ask before killing.
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+	}
+	cmd.WaitDelay = StopGrace
 	fmt.Fprintf(log, "$ %s   (attempt %d)\n", s.Command, attempt)
 	err := cmd.Run()
+	if errors.Is(cctx.Err(), context.Canceled) && cmd.Process != nil {
+		for until := time.Now().Add(StopGrace); syscall.Kill(-cmd.Process.Pid, 0) == nil && time.Now().Before(until); {
+			time.Sleep(50 * time.Millisecond)
+		}
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		fmt.Fprintf(log, "\n--- flow: %s stopped with its run ---\n", s.Name)
+		return false, false
+	}
 	if errors.Is(cctx.Err(), context.DeadlineExceeded) {
 		fmt.Fprintf(log, "\n--- flow: %s stopped after %s ---\n", s.Name, s.Timeout)
 		return false, true

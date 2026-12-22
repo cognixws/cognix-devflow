@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -73,5 +75,49 @@ func TestParseQuarantine(t *testing.T) {
 	q := ParseQuarantine(p)
 	if !q["pkg.TestA"] || !q["pkg.TestB"] || len(q) != 2 {
 		t.Fatalf("%v", q)
+	}
+}
+
+// A stopped check is asked to end, because it may hold commands in process
+// groups of its own, and it is neither retried nor a pass.
+func TestRunStopsWithItsContext(t *testing.T) {
+	grace := StopGrace
+	StopGrace = 400 * time.Millisecond
+	defer func() { StopGrace = grace }()
+	for _, tc := range []struct{ name, command, want string }{
+		{"asked to end", `trap 'echo asked >> log; exit 0' TERM; echo start >> log; while :; do sleep 0.05; done`, "start\nasked\n"},
+		{"ignores it", `trap '' TERM; echo start >> log; while :; do sleep 0.05; done`, "start\n"},
+		{"leaves a child behind", `(trap '' TERM; while :; do sleep 0.05; done) & echo start >> log; wait`, "start\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx, cancel := context.WithCancel(context.Background())
+			go func() {
+				for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+					if _, err := os.Stat(filepath.Join(dir, "log")); err == nil {
+						break
+					}
+				}
+				cancel()
+			}()
+			started := time.Now()
+			res := Run(ctx, Spec{Name: "unit", Dir: dir, LogPath: filepath.Join(dir, "unit.log"), Command: `echo $$ > pid; ` + tc.command, Timeout: 20 * time.Second})
+			if res.OK || res.Retried || res.TimedOut || time.Since(started) > 5*time.Second {
+				t.Fatalf("%+v after %s", res, time.Since(started))
+			}
+			if b, _ := os.ReadFile(filepath.Join(dir, "log")); string(b) != tc.want {
+				t.Fatalf("log %q", b)
+			}
+			b, _ := os.ReadFile(filepath.Join(dir, "pid"))
+			pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for until := time.Now().Add(2 * time.Second); syscall.Kill(-pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(until) {
+					t.Fatal("the check's processes are still there")
+				}
+			}
+		})
 	}
 }

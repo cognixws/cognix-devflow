@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.23.0
+
+- A Check or a Close goes on by itself after COGNIX[WS] restarts, under the same run ID. Checks that passed are not repeated, and a review already asked for is read instead of asked for again. A Land still ends as interrupted.
+- While COGNIX[WS] does not answer, a Check or a Close waits up to 2 minutes instead of ending at once.
+- When the contract names an extension that does not review here, Close says what to check instead of assuming it is only off. With several reviewers on, it says which one to keep.
+- When the background process stops, it stops the checks it started. Before, they kept running in the checkout.
+
 ## 0.22.1
 
 - When the contract names an extension that is off and a different one reviews Git changes, Close names both and says which to turn on or off.

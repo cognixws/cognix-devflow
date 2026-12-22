@@ -132,7 +132,13 @@ func cmdCheck(args []string, w io.Writer) error {
 		plan, why = scope.Full(s.c), []string{"asked for the full gate"}
 	}
 	changed := append(append([]string{}, s.changed...), s.dirty...)
+	ctx, release := commandLife()
+	defer release()
+	s.ctx = ctx
 	res := s.runChecks(plan, !*fresh, changed)
+	if ctx.Err() != nil {
+		return exitError{stoppedExit}
+	}
 	out := checkResultOut{OK: allOK(res), Checks: res, Plan: nonNil(plan), Why: why}
 	if *asJSON {
 		if err := json.NewEncoder(w).Encode(out); err != nil {
@@ -252,7 +258,13 @@ func cmdClose(args []string, w io.Writer) error {
 		return finishClose(w, out, *asJSON, 1)
 	}
 	out.Commits, _ = s.repo.Log(s.base, s.head)
+	ctx, release := commandLife()
+	defer release()
+	s.ctx = ctx
 	out.Checks = s.runChecks(s.selected.Checks, true, s.changed)
+	if ctx.Err() != nil {
+		return exitError{stoppedExit}
+	}
 	if s.changedDuringChecks {
 		out.Refused = "The checkout changed during checks. Verify your changes and close again."
 		out.Next = out.Refused

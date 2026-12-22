@@ -26,6 +26,7 @@ type Client struct {
 	base  string
 	token string
 	http  *http.Client
+	wait  time.Duration // see Patient; 0 answers at once
 }
 
 // clients holds one client per daemon the process names, for the life of
@@ -109,6 +110,10 @@ type ErrStatus struct {
 func (e ErrStatus) Error() string { return fmt.Sprintf("host %d: %s", e.Code, e.Msg) }
 
 func (c *Client) get(path string, out any) error {
+	return c.patiently(context.Background(), away, func() error { return c.getOnce(path, out) })
+}
+
+func (c *Client) getOnce(path string, out any) error {
 	req, _ := http.NewRequest("GET", c.base+path, nil)
 	req.Header.Set("X-PiCode-Extension-Token", c.token)
 	resp, err := c.http.Do(req)
@@ -116,7 +121,10 @@ func (c *Client) get(path string, out any) error {
 		return err
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return &url.Error{Op: "Get", URL: path, Err: err}
+	}
 	if resp.StatusCode != 200 {
 		var e struct {
 			Error string `json:"error"`

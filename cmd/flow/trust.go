@@ -50,7 +50,15 @@ func (s *server) checkWorkspaceTrust(workspace string) error {
 }
 
 func (s *server) workspaceProject(workspace string) (hostapi.Project, error) {
-	host := hostapi.FromEnv()
+	return s.projectFrom(hostapi.FromEnv(), workspace)
+}
+
+// waitProject is workspaceProject for a run, which can wait for the app.
+func (s *server) waitProject(workspace string) (hostapi.Project, error) {
+	return s.projectFrom(hostapi.FromEnv().Patient(), workspace)
+}
+
+func (s *server) projectFrom(host *hostapi.Client, workspace string) (hostapi.Project, error) {
 	if workspace == "" || host == nil {
 		return hostapi.Project{}, nil
 	}

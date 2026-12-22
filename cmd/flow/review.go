@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,11 +41,11 @@ func (s *server) checkReview(run *Run, req startReq, project hostapi.Project) {
 	}
 	if err == nil && (policy == nil || policy.Review.Provider == "") && run.ExitCode == 0 {
 		// The workspace can opt into review while an ordinary close is running.
-		current, readErr := s.workspaceProject(run.Workspace)
+		current, readErr := s.waitProject(run.Workspace)
 		if readErr == nil && sameProject(project, current) {
 			return
 		}
-		err = errors.New("The trusted project changed while checks were running. Close again.")
+		err = because(readErr, "The trusted project changed while checks were running. Close again.")
 	}
 	if json.Unmarshal(run.Result, &out) != nil {
 		run.ExitCode, run.Stderr = 1, "Could not verify the local close result."
@@ -79,20 +80,20 @@ func (s *server) checkReview(run *Run, req startReq, project hostapi.Project) {
 }
 
 func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, policy *contract.Contract, out *closeOut) error {
-	host := hostapi.FromEnv()
+	host := hostapi.FromEnv().Patient()
 	if host == nil || run.Workspace == "" || !req.person && (req.RequestID == "" || req.Agent == "") {
 		return errors.New("Use the Close tool or the Dev flow page in COGNIX[WS] to request review.")
 	}
 	provider := policy.Review.Provider
 	// Re-read both sides before charging and before accepting a verdict.
 	verify := func() (string, error) {
-		current, err := s.workspaceProject(run.Workspace)
+		current, err := s.waitProject(run.Workspace)
 		if err != nil || !current.Trusted || !sameProject(current, project) {
-			return "", errors.New("The trusted project changed. Check Settings › Scripts.")
+			return "", because(err, "The trusted project changed. Check Settings › Scripts.")
 		}
 		providers, err := host.Providers(run.Workspace)
 		if err != nil {
-			return "", errors.New("Check the Dev flow permission to request checks in Extensions.")
+			return "", because(err, "Check the Dev flow permission to request checks in Extensions.")
 		}
 		if len(providers) != 1 || providers[0] != provider {
 			return "", providerRefusal(provider, providers)
@@ -111,18 +112,29 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 	if err != nil {
 		return err
 	}
-	start, err := host.RequestCheck(provider, builder, out.Head, bool(policy.Review.BlockOn))
-	if errors.Is(err, hostapi.ErrAttempts) {
-		return err
-	}
-	if err != nil {
-		return reviewStartError(err)
-	}
+	var start hostapi.CheckRun
 	matches := func(record hostapi.CheckRun) bool {
 		return record.BlockP3 == bool(policy.Review.BlockOn) && record.ID == start.ID && record.Provider == provider && record.Revision == out.Head && record.Subject.Kind == "git" && record.Subject.Ref == out.Branch && record.Subject.Version == out.Base+".."+out.Head
 	}
-	if !checkID.MatchString(start.ID) || !matches(start) {
-		return errors.New("The review assignment does not match this change.")
+	if before := run.waitsFor(provider, out.Base, out.Head, bool(policy.Review.BlockOn)); before != nil {
+		// Asked for before a restart. The app refuses a second request while
+		// that review runs, and one that ended still holds its verdict.
+		if before.Builder != builder {
+			return errors.New("The builder changed during review.")
+		}
+		start.ID = before.ID
+	} else {
+		start, err = host.RequestCheck(provider, builder, out.Head, bool(policy.Review.BlockOn))
+		if errors.Is(err, hostapi.ErrAttempts) {
+			return err
+		}
+		if err != nil {
+			return reviewStartError(err)
+		}
+		if !checkID.MatchString(start.ID) || !matches(start) {
+			return errors.New("The review assignment does not match this change.")
+		}
+		s.asked(run, askedReview{ID: start.ID, Provider: provider, Builder: builder, Base: out.Base, Head: out.Head, BlockP3: bool(policy.Review.BlockOn)})
 	}
 	out.Review.ID = start.ID
 	out.Review.BlockP3 = bool(policy.Review.BlockOn)
@@ -132,7 +144,7 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 	for {
 		record, err := host.ReadCheck(ctx, provider, start.ID)
 		if err != nil || !matches(record) {
-			return errors.New("Could not verify the assigned review for this commit.")
+			return because(err, "Could not verify the assigned review for this commit.")
 		}
 		if record.NoTargetRubric {
 			out.Review.Note = "no target rubric"
@@ -172,22 +184,31 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 // providerRefusal says why the extension the contract names does not answer
 // here, and what to change. COGNIX[WS] lists who reviews Git changes in the
 // workspace: "review" is Dev flow's own, which leaves them to another
-// extension that is on.
+// extension that is on. It does not say why a name is missing from the list:
+// off, misspelled, not installed, or a reviewer of other things.
 func providerRefusal(want string, on []string) error {
+	if len(on) > 1 {
+		several := "More than one extension reviews Git changes in this workspace: " + strings.Join(on, ", ") + ". "
+		switch {
+		case slices.Contains(on, want):
+			return fmt.Errorf("%sThe contract names %q: keep it on and turn off the rest in Extensions.", several, want)
+		case want == "review":
+			return errors.New(several + "The contract asks for Dev flow's review, \"review\", which needs all of them off. Turn them off in Extensions, or keep one on and set review.provider to it.")
+		}
+		return fmt.Errorf("%sThe contract names %q, which is not one of them. Keep one on, turn off the rest in Extensions, and set review.provider to the one you keep.", several, want)
+	}
 	switch {
-	case len(on) > 1:
-		return fmt.Errorf("More than one extension reviews Git changes in this workspace: %s. Turn off all but one in Extensions.", strings.Join(on, ", "))
 	case len(on) == 1 && want == "review":
 		return fmt.Errorf("The %q extension reviews Git changes in this workspace, but the contract asks for \"review\". Turn it off in Extensions, or name it as review.provider in the contract.", on[0])
 	case len(on) == 1 && on[0] == "review":
 		// Dev flow leaves the review to the other extension once it is on.
-		return fmt.Errorf("The contract asks for a review by %q, but Dev flow reviews Git changes in this workspace. Turn %q on in Extensions, or set review.provider to \"review\".", want, want)
+		return fmt.Errorf("The contract asks for a review by %q, but Dev flow reviews Git changes in this workspace. Set review.provider to \"review\" in the contract. To use %q, check in Extensions that it is installed, reviews Git changes and is on.", want, want)
 	case len(on) == 1:
-		return fmt.Errorf("The contract asks for a review by %q, but the %q extension reviews Git changes in this workspace. Turn %q on and %q off in Extensions, or set review.provider to %q.", want, on[0], want, on[0], on[0])
+		return fmt.Errorf("The contract asks for a review by %q, but the %q extension reviews Git changes in this workspace. Set review.provider to %q in the contract. To use %q, check in Extensions that it is installed, reviews Git changes and is on, and turn %q off.", want, on[0], on[0], want, on[0])
 	case want == "review":
 		return errors.New("Dev flow's review is not available in this workspace now. Check that Dev flow is on in Extensions, then close again.")
 	default:
-		return fmt.Errorf("The contract asks for a review by %q, which does not review Git changes in this workspace. Turn that extension on, or set review.provider to \"review\" to use Dev flow's.", want)
+		return fmt.Errorf("The contract asks for a review by %q, but no extension reviews Git changes in this workspace now. Check in Extensions that %q is installed, reviews Git changes and is on.", want, want)
 	}
 }
 
@@ -210,7 +231,7 @@ func reviewStartError(err error) error {
 func reviewBuilder(host *hostapi.Client, run *Run, req startReq) (string, error) {
 	ws, err := host.Workspace(run.Workspace)
 	if err != nil || !ws.ExtensionOn {
-		return "", errors.New("Enable Dev flow in this workspace.")
+		return "", because(err, "Enable Dev flow in this workspace.")
 	}
 	root, err := gitx.Open(ws.Path)
 	if err != nil {
@@ -230,7 +251,7 @@ func reviewBuilder(host *hostapi.Client, run *Run, req startReq) (string, error)
 	}
 	agents, err := host.Agents(run.Workspace)
 	if err != nil {
-		return "", errors.New("Could not read the workspace’s builders.")
+		return "", because(err, "Could not read the workspace’s builders.")
 	}
 	var builder string
 	for _, a := range agents {
@@ -248,6 +269,28 @@ func reviewBuilder(host *hostapi.Client, run *Run, req startReq) (string, error)
 	return builder, nil
 }
 
+// because explains a refusal, but never blames a setting for an app that did
+// not answer.
+func because(err error, refusal string) error {
+	if errors.Is(err, hostapi.ErrAway) {
+		return err
+	}
+	return errors.New(refusal)
+}
+
 func sameProject(a, b hostapi.Project) bool {
-	return a.Found == b.Found && a.Trusted == b.Trusted && a.Digest == b.Digest && string(a.Section) == string(b.Section)
+	return a.Found == b.Found && a.Trusted == b.Trusted && a.Digest == b.Digest && plainSection(a) == plainSection(b)
+}
+
+// plainSection spells a contract one way: a run's file keeps it as JSON,
+// which drops the spacing, escapes "&" and writes no section as null.
+func plainSection(p hostapi.Project) string {
+	if len(p.Section) == 0 {
+		return "null"
+	}
+	b, err := json.Marshal(p.Section)
+	if err != nil {
+		return string(p.Section)
+	}
+	return string(b)
 }

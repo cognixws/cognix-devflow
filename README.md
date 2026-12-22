@@ -9,7 +9,7 @@ The engine never calls `go`, `npm` or `pytest` on its own: your project says
 which commands are its checks and which paths make each one run. Everything
 else is the same for every repository.
 
-Status: **0.22.1** — the `flow` engine, the agent side (tools for the eight
+Status: **0.23.0** — the `flow` engine, the agent side (tools for the eight
 agent CLIs, craft skills, the background process), the independent review and the **Dev flow**
 workspace page (Board, Queue, Checks, Activity), with "Set up with an agent" for a
 repository that has no contract yet, and **git protection** per clone
@@ -203,7 +203,7 @@ summary’s size limit. Dedupe records survive a Dev flow restart.
 | API 30 or later and missing, different or repeated marker | 403 before workspace lookup or action |
 | Host identity request fails | 502 before the action |
 
-Dev flow 0.22.1 requires host API 40 or later. The **Check**, **Close**,
+Dev flow 0.23.0 requires host API 40 or later. The **Check**, **Close**,
 **Land** and **Wait** agent tools send a one-use caller proof to the
 background process. The daemon verifies it and returns the agent,
 workspace, checkout, tool and arguments. Wait returns `not found` for
@@ -287,10 +287,10 @@ Starting a new close can use another review attempt.
 | Field absent | Close runs the usual local checks. |
 | Local gate fails or strict mode finds missing documents | Fix the local issue before requesting review. |
 | The contract names another extension, and it is on | That extension reviews, not Dev flow. |
-| The contract names another extension, it is off, and Dev flow reviews | Close stays incomplete and says so. Turn that extension on, or use `review`. |
-| The contract names another extension, it is off, and a different one that reviews Git changes is on | Close stays incomplete and names both. Turn the first on and the second off, or name the second in `provider`. |
+| The contract names another extension, it is off, and Dev flow reviews | Close stays incomplete and says so. Use `review`, or check that the extension is installed, reviews Git changes and is on. |
+| The contract names another extension, it is off, and a different one that reviews Git changes is on | Close stays incomplete and names both. Name the second in `provider`, or check that the first is installed, reviews Git changes and is on, and turn the second off. |
 | The contract says `review`, and another extension that reviews Git changes is on | Close stays incomplete and names that extension. Turn it off, or name it in `provider`. |
-| Two other extensions that review Git changes are on | Close stays incomplete and names both. Turn one off. |
+| Two other extensions that review Git changes are on | Close stays incomplete and names both. Keep the one in `provider` on and turn the other off. If `provider` names neither, keep one on and name it there. |
 | The reviewer cannot start | Close stays incomplete with the host's reason. |
 | Review running | Dev flow reads the assigned check from COGNIX[WS] until it finishes or the deadline expires. |
 | PASS for the same provider, review ID, Git branch, base and HEAD | Close succeeds after rechecking the trusted project, builder and clean checkout. |
@@ -299,11 +299,31 @@ Starting a new close can use another review attempt.
 | A stacked change inherits the review limit | The refusal names the branch with the owner decision. |
 | Third unsuccessful sealed review | The owner can waive the requirement for this exact revision, allow one more check or hold. Once the owner decides, run Close again. A waiver records “owner waiver” and leaves the branch unmerged. |
 | FIX or FAIL | Read the builder's findings, commit the correction and close again. |
-| Lost trust, changed checkout, interrupted process or no verifiable verdict | Close stays incomplete. Check the project and close again. |
+| COGNIX[WS] restarts, or does not answer for a moment | Close goes on by itself, and reads the review it already asked for. See [When COGNIX[WS] restarts](#when-cognixws-restarts). |
+| Lost trust, changed checkout or no verifiable verdict | Close stays incomplete. Check the project and close again. |
 | Standalone CLI with review configured | Run Close through the COGNIX[WS] tool or Board. |
 
 The Board clears the green close when HEAD moves. Activity keeps the
 history. This setting leaves Land and Merge requirements unchanged.
+
+### When COGNIX[WS] restarts
+
+A restart stops the background process and starts it again. A Check or a
+Close that was queued or running goes on by itself under the same run ID,
+so **wait** with that ID still answers.
+
+| At the restart | What happens |
+|---|---|
+| Queued | It keeps its place, ahead of every Check and Close asked for later. |
+| Checks running | The check that was running stops and runs again. Checks that already passed on the same content are not repeated. |
+| Review running, or finished meanwhile | Close reads that same review. It asks for no second one and uses no other attempt. |
+| The branch has a new commit | Close checks the new commit and asks for its review. |
+| The trusted contract changed | Close stays incomplete. Close again. |
+| A Land, queued or running | It ends as interrupted. It may already have changed the main branch, so check it before you land again. |
+| Cut three times already, or asked for more than 6 hours ago | It ends as interrupted. Start it again. |
+
+If COGNIX[WS] stops answering while the background process keeps running,
+a Check or a Close waits up to 2 minutes and then ends, saying so.
 
 ## Install
 
