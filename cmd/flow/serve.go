@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/cognixws/cognix-devflow/internal/childenv"
+	"github.com/cognixws/cognix-devflow/internal/group"
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 )
 
@@ -70,7 +71,9 @@ type server struct {
 	runs           map[string]*Run
 	done           map[string]chan struct{}
 	lands          map[string][]*Run
-	stop           chan struct{} // closed when the process is told to stop
+	life           context.Context // ends when the process is told to stop
+	end            context.CancelFunc
+	left           []*leftover   // commands of an earlier process
 	resumed        chan struct{} // closed when every run that went on has had its slot
 	children       map[*os.Process]bool
 }
@@ -97,11 +100,11 @@ func cmdServe(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	s := &server{data: *data, exe: exe, sem: make(chan struct{}, max(1, *parallel)), runs: map[string]*Run{}, done: map[string]chan struct{}{}, stop: make(chan struct{})}
+	s := &server{data: *data, exe: exe, sem: make(chan struct{}, max(1, *parallel)), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	s.life, s.end = context.WithCancel(group.With(context.Background(), group.Life{Records: s.recordsDir()}))
 	if err := os.MkdirAll(s.runDir(), 0o755); err != nil {
 		return err
 	}
-	cut := s.load()
 	tok := make([]byte, 32)
 	rand.Read(tok)
 	s.token = hex.EncodeToString(tok)
@@ -110,16 +113,22 @@ func cmdServe(args []string, stdout io.Writer) error {
 		return err
 	}
 	defer ln.Close()
+	// Only a start that can serve reads the runs: it counts as one resume.
+	cut := s.load()
+	for _, r := range group.Left(s.recordsDir()) {
+		s.left = append(s.left, &leftover{r, make(chan struct{})})
+	}
 	info := serveInfo{Port: ln.Addr().(*net.TCPAddr).Port, Token: s.token, PID: os.Getpid()}
 	b, _ := json.Marshal(info)
 	if err := writeAtomic(filepath.Join(s.data, "serve.json"), b, 0o600); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "flow serve on 127.0.0.1:%d\n", info.Port)
-	s.goOn(cut)
 	srv := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	go s.settle()
+	s.goOn(cut)
 	go func() { <-ctx.Done(); s.stopRuns(); srv.Close() }()
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -153,6 +162,9 @@ func (s *server) load() (cut []*Run) {
 	now := time.Now().UTC()
 	ents, _ := os.ReadDir(s.runDir())
 	for _, e := range ents {
+		if filepath.Ext(e.Name()) != ".json" {
+			continue // left by a write that was cut: the run's file is whole
+		}
 		b, err := os.ReadFile(filepath.Join(s.runDir(), e.Name()))
 		if err != nil {
 			continue
@@ -178,7 +190,7 @@ func (s *server) load() (cut []*Run) {
 
 func (s *server) save(r *Run) {
 	b, _ := json.Marshal(savedRun{r, r.resume})
-	_ = writeAtomic(filepath.Join(s.runDir(), r.ID+".json"), b, 0o644)
+	_ = writeAtomic(filepath.Join(s.runDir(), r.ID+".json"), b, 0o600)
 }
 
 func (s *server) auth(h http.HandlerFunc) http.HandlerFunc {
@@ -388,8 +400,18 @@ func (s *server) execute(run *Run, done, previous chan struct{}, request startRe
 }
 
 func (s *server) runCommand(finished *Run, request startReq) {
+	dirs := []string{finished.WorkDir}
+	for _, m := range request.members {
+		dirs = append(dirs, m.WorkDir)
+	}
+	if err := s.awaitLeft(finished.Kind, dirs...); err != nil {
+		finished.cut = err == errStopped
+		finished.ExitCode, finished.Stderr = 1, err.Error()
+		return
+	}
 	if len(request.members) > 1 {
 		if err := s.runBatch(finished, request); err != nil {
+			finished.cut = s.isStopping()
 			finished.ExitCode, finished.Stderr = 1, err.Error()
 		}
 		return
@@ -420,11 +442,18 @@ func (s *server) runCommand(finished *Run, request startReq) {
 	}
 	if finished.Kind == "land" {
 		// Keep Host API credentials in the server process.
-		err = cmdLandWithTrust(finished.WorkDir, finished.Workspace, finished.Agent, finished.ID, args, &stdout, s.reportTrustRefusal)
+		err = cmdLandWithTrust(s.lifetime(), finished.WorkDir, finished.Workspace, finished.Agent, finished.ID, args, &stdout, s.reportTrustRefusal)
+		if err != nil && s.isStopping() {
+			finished.cut = true // cut before it could land, or no longer sure
+			return
+		}
 	} else {
 		cmd := exec.Command(s.exe, append([]string{finished.Kind}, args...)...)
 		cmd.Dir = finished.WorkDir
 		cmd.Env = childenv.Flow()
+		if finished.resume != nil && finished.resume.Times > 0 && finished.Kind == "close" {
+			cmd.Args = append(cmd.Args, "--resumed")
+		}
 		if finished.Kind == "close" {
 			marker, err := closeMarker()
 			if err != nil {

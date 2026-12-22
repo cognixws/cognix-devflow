@@ -11,15 +11,16 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/cognixws/cognix-devflow/internal/childenv"
+	"github.com/cognixws/cognix-devflow/internal/group"
 )
 
 // Spec is what to run.
@@ -52,10 +53,8 @@ type Result struct {
 	Reused      bool          `json:"reused,omitempty"`
 }
 
-// StopGrace is how long a stopped check has to end by itself.
-var StopGrace = 8 * time.Second
-
-// Run runs the spec. When ctx ends, the check is stopped and not retried.
+// Run runs the spec. When ctx ends, the check is stopped and not retried, and
+// it did not pass, whatever its command or its reports say.
 func Run(ctx context.Context, s Spec) Result {
 	start := time.Now()
 	if s.Timeout <= 0 {
@@ -92,7 +91,7 @@ func Run(ctx context.Context, s Spec) Result {
 		res.Failed = first
 	}
 	res.TimedOut = timedOut
-	if !ok && len(res.Failed) > 0 && len(s.Quarantine) > 0 {
+	if !ok && ctx.Err() == nil && len(res.Failed) > 0 && len(s.Quarantine) > 0 {
 		var rest []string
 		for _, t := range res.Failed {
 			if s.Quarantine[t] {
@@ -106,7 +105,7 @@ func Run(ctx context.Context, s Spec) Result {
 		}
 		res.Failed = rest
 	}
-	res.OK = ok
+	res.OK = ok && ctx.Err() == nil
 	res.Duration = time.Since(start)
 	res.Tail = tail(s.LogPath, 30)
 	return res
@@ -125,31 +124,17 @@ func once(ctx context.Context, s Spec, log io.Writer, attempt int) (ok, timedOut
 	}
 	cctx, cancel := context.WithTimeout(ctx, s.Timeout)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "/bin/sh", "-c", s.Command)
+	cmd := exec.Command("/bin/sh", "-c", s.Command)
 	cmd.Dir = s.Dir
 	cmd.Env = append(childenv.Project(), s.Env...)
 	cmd.Stdout, cmd.Stderr = log, log
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if errors.Is(cctx.Err(), context.DeadlineExceeded) {
-			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		// The run is being stopped. A check may keep commands in groups of
-		// its own, which only it can stop, so ask before killing.
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-	}
-	cmd.WaitDelay = StopGrace
 	fmt.Fprintf(log, "$ %s   (attempt %d)\n", s.Command, attempt)
-	err := cmd.Run()
-	if errors.Is(cctx.Err(), context.Canceled) && cmd.Process != nil {
-		for until := time.Now().Add(StopGrace); syscall.Kill(-cmd.Process.Pid, 0) == nil && time.Now().Before(until); {
-			time.Sleep(50 * time.Millisecond)
-		}
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	err := group.Run(cctx, cmd)
+	if errors.Is(err, context.Canceled) {
 		fmt.Fprintf(log, "\n--- flow: %s stopped with its run ---\n", s.Name)
 		return false, false
 	}
-	if errors.Is(cctx.Err(), context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) {
 		fmt.Fprintf(log, "\n--- flow: %s stopped after %s ---\n", s.Name, s.Timeout)
 		return false, true
 	}

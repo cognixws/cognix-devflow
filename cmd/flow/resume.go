@@ -4,14 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"syscall"
 	"time"
 
+	"github.com/cognixws/cognix-devflow/internal/gitx"
+	"github.com/cognixws/cognix-devflow/internal/group"
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 )
 
@@ -19,15 +23,22 @@ import (
 // was waiting or running goes on at the next start, under the same run ID:
 // checks that passed are reused, and a review already asked for is read, not
 // asked for again. A land is not resumed. It may have moved the main branch
-// before it was cut, so it ends as interrupted and whoever asked decides.
+// before it was cut, so it ends as interrupted and whoever asked decides. Its
+// checks stop with the process; the project's land command is left to finish.
 
 const (
-	resumeTimes = 3             // a run that keeps meeting restarts may be their cause
-	resumeAge   = 6 * time.Hour // an older run was forgotten: nobody waits for it
-	stopWait    = 4 * time.Second
-	stoppedExit = 75 // a check or close that was stopped, not one that failed
+	resumeTimes = 3               // a run that keeps meeting restarts may be their cause
+	resumeAge   = 6 * time.Hour   // an older run was forgotten: nobody waits for it
+	stopWait    = 4 * time.Second // COGNIX[WS] kills this process after 5
+	stoppedExit = 75              // a check or close that was stopped, not one that failed
 	serverPID   = "FLOW_SERVER_PID"
+	recordsDir  = "FLOW_RECORDS"
 )
+
+// leftWait bounds the wait for a command that outlived an earlier process.
+var leftWait = 2 * time.Minute
+
+var errStopped = exitError{stoppedExit}
 
 // resume is what a run needs to go on after a restart. It lives only in the
 // run's file, never in an answer. It holds no credential: whoever could forge
@@ -118,21 +129,94 @@ func (r *Run) waitsFor(provider, base, head string, blockP3 bool) *askedReview {
 	return nil
 }
 
-func (s *server) isStopping() bool {
-	select {
-	case <-s.stop:
-		return true
-	default:
-		return false
+func (s *server) isStopping() bool { return s.life != nil && s.life.Err() != nil }
+
+// lifetime ends when this process is told to stop.
+func (s *server) lifetime() context.Context {
+	if s.life == nil {
+		return context.Background()
 	}
+	return s.life
+}
+
+func (s *server) recordsDir() string { return filepath.Join(s.data, "running") }
+
+// leftover is a command that an earlier process started and did not see end.
+type leftover struct {
+	*group.Record
+	gone chan struct{}
+}
+
+// settle finishes what an earlier process could not: it stops the checks that
+// outlived it and waits for them. It only waits for a land command.
+func (s *server) settle() {
+	var checks []*group.Record
+	for _, l := range s.left {
+		if !l.Land {
+			checks = append(checks, l.Record)
+		}
+	}
+	if len(checks) > 0 {
+		group.End(checks, group.Grace)
+	}
+	pause := 100 * time.Millisecond // a land command can take its time
+	for wait := s.left; len(wait) > 0; time.Sleep(pause) {
+		pause = min(2*pause, 2*time.Second)
+		var still []*leftover
+		for _, l := range wait {
+			if l.Gone() {
+				close(l.gone)
+			} else {
+				still = append(still, l)
+			}
+		}
+		wait = still
+	}
+}
+
+// awaitLeft holds a run until nothing an earlier process started can run
+// beside it: a check in the same checkout or, for a land, another land in the
+// same repository.
+func (s *server) awaitLeft(kind string, dirs ...string) error {
+	if len(s.left) == 0 {
+		return nil
+	}
+	places := map[string]bool{}
+	for _, dir := range dirs {
+		repo, err := gitx.Open(dir)
+		if err != nil {
+			return err
+		}
+		places[repo.Root] = true
+		if common, err := filepath.EvalSymlinks(repo.CommonDir); err == nil && kind == "land" {
+			places[common] = true
+		}
+	}
+	limit := time.After(leftWait)
+	for _, l := range s.left {
+		if !places[l.Dir] {
+			continue
+		}
+		select {
+		case <-l.gone:
+		case <-s.lifetime().Done():
+			return errStopped
+		case <-limit:
+			if l.Land {
+				return fmt.Errorf("A land command from before a restart is still running (process %d). When it ends, look at the main branch, and land again only if the change is not there.", l.Leader.PID)
+			}
+			return fmt.Errorf("A check from before a restart may still be running in this checkout (process group %d), so nothing was started beside it. Make sure it has ended, then start this again.", l.Leader.PID)
+		}
+	}
+	return nil
 }
 
 // stopRuns ends the checks of this process before it exits. They run in
 // process groups of their own and would go on in a checkout that the next
-// start checks again.
+// start checks again. One that is still there at the end has a record.
 func (s *server) stopRuns() {
 	s.mu.Lock()
-	close(s.stop)
+	s.end()
 	for p := range s.children {
 		_ = p.Signal(syscall.SIGTERM)
 	}
@@ -141,7 +225,7 @@ func (s *server) stopRuns() {
 		s.mu.Lock()
 		left := len(s.children)
 		s.mu.Unlock()
-		if left == 0 {
+		if left == 0 && group.Idle(0) {
 			return
 		}
 	}
@@ -150,7 +234,7 @@ func (s *server) stopRuns() {
 // runChild runs a check or close command. cut says it was stopped with this
 // process, so it has no result.
 func (s *server) runChild(cmd *exec.Cmd) (cut bool, err error) {
-	cmd.Env = append(cmd.Env, serverPID+"="+strconv.Itoa(os.Getpid()))
+	cmd.Env = append(cmd.Env, serverPID+"="+strconv.Itoa(os.Getpid()), recordsDir+"="+s.recordsDir())
 	s.mu.Lock()
 	if s.isStopping() {
 		s.mu.Unlock()
@@ -175,7 +259,7 @@ func (s *server) runChild(cmd *exec.Cmd) (cut bool, err error) {
 	// The app signals the whole process group: the child can end before this
 	// process sees its own signal.
 	select {
-	case <-s.stop:
+	case <-s.lifetime().Done():
 		return true, nil
 	case <-time.After(2 * time.Second):
 		return false, errors.New("The run was stopped before its checks finished. Start it again.")
@@ -199,17 +283,22 @@ func commandLife() (context.Context, func()) {
 	if err != nil {
 		return ctx, cancel
 	}
+	alive := func() bool {
+		if os.Getppid() == server {
+			return true
+		}
+		cancel()
+		return false
+	}
 	go func() {
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(time.Second):
-				if os.Getppid() != server {
-					cancel()
-				}
+				alive()
 			}
 		}
 	}()
-	return ctx, cancel
+	return group.With(ctx, group.Life{Records: os.Getenv(recordsDir), Alive: alive}), cancel
 }

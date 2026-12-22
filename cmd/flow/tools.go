@@ -237,6 +237,9 @@ func runResult(run *Run) toolResult {
 		}
 	}
 	if run.State == "interrupted" {
+		if run.Kind == "land" {
+			return toolError("Run " + run.ID + " was cut short by a restart, but the land may have gone on. Look at the main branch first, then land again only if the change is not there.")
+		}
 		return toolError("Run " + run.ID + " was cut short by a restart; start it again.")
 	}
 	var b bytes.Buffer

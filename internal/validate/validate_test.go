@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,7 +73,7 @@ func (f *fixture) run(section string) []Finding {
 		f.t.Fatal(err)
 	}
 	head := git(f.t, f.dir, "rev-parse", "HEAD")
-	out, err := Run(Input{Repo: f.repo, Contract: c, Base: f.base, Head: head, Branch: "feat/x", Date: "2026-11-05"}, true)
+	out, err := Run(context.Background(), Input{Repo: f.repo, Contract: c, Base: f.base, Head: head, Branch: "feat/x", Date: "2026-11-05"}, true)
 	if err != nil {
 		f.t.Fatal(err)
 	}

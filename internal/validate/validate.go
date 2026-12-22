@@ -5,6 +5,8 @@
 package validate
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"os/exec"
 	"path"
@@ -16,6 +18,7 @@ import (
 	"github.com/cognixws/cognix-devflow/internal/contract"
 	"github.com/cognixws/cognix-devflow/internal/gitx"
 	"github.com/cognixws/cognix-devflow/internal/glob"
+	"github.com/cognixws/cognix-devflow/internal/group"
 )
 
 // Level of a finding.
@@ -44,7 +47,7 @@ type Input struct {
 }
 
 // Run runs every validator; generated runs only when withGenerated.
-func Run(in Input, withGenerated bool) ([]Finding, error) {
+func Run(ctx context.Context, in Input, withGenerated bool) ([]Finding, error) {
 	changed, err := in.Repo.Changed(in.Base, in.Head)
 	if err != nil {
 		return nil, err
@@ -78,7 +81,7 @@ func Run(in Input, withGenerated bool) ([]Finding, error) {
 		out = append(out, failureReview(in, changed, written)...)
 	}
 	if withGenerated {
-		out = append(out, generated(in)...)
+		out = append(out, generated(ctx, in)...)
 	}
 	return out, nil
 }
@@ -305,15 +308,37 @@ func decisions(in Input, written []string) []Finding {
 	return out
 }
 
+// Regenerate runs the contract's generators again after a stop cut one, which
+// can leave the files it writes half made.
+func Regenerate(ctx context.Context, root string, c *contract.Contract) {
+	for _, g := range c.Generated {
+		_, _ = generate(ctx, root, g.Run)
+	}
+}
+
+func generate(ctx context.Context, root, command string) (string, error) {
+	var out bytes.Buffer
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir = root
+	cmd.Env = childenv.Project()
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := group.Run(ctx, cmd)
+	if ctx.Err() != nil {
+		return "", err // something may still be writing to out
+	}
+	return out.String(), err
+}
+
 // generated runs each generator and reports files it changed.
-func generated(in Input) []Finding {
+func generated(ctx context.Context, in Input) []Finding {
 	var out []Finding
 	for _, g := range in.Contract.Generated {
-		cmd := exec.Command("/bin/sh", "-c", g.Run)
-		cmd.Dir = in.Repo.Root
-		cmd.Env = childenv.Project()
-		if b, err := cmd.CombinedOutput(); err != nil {
-			out = append(out, Finding{Level: Fail, Code: "generated-run", Message: fmt.Sprintf("%s failed: %s", g.Run, trim(strings.TrimSpace(string(b)), 300))})
+		text, err := generate(ctx, in.Repo.Root, g.Run)
+		if ctx.Err() != nil {
+			return out
+		}
+		if err != nil {
+			out = append(out, Finding{Level: Fail, Code: "generated-run", Message: fmt.Sprintf("%s failed: %s", g.Run, trim(strings.TrimSpace(text), 300))})
 			continue
 		}
 		st, err := in.Repo.Git("status", "--porcelain=v1", "--untracked-files=all")

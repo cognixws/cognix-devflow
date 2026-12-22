@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,6 +20,7 @@ import (
 	"github.com/cognixws/cognix-devflow/internal/contract"
 	"github.com/cognixws/cognix-devflow/internal/docsops"
 	"github.com/cognixws/cognix-devflow/internal/gitx"
+	"github.com/cognixws/cognix-devflow/internal/group"
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 	"github.com/cognixws/cognix-devflow/internal/scope"
 	"github.com/cognixws/cognix-devflow/skills"
@@ -120,10 +122,10 @@ func cmdLand(args []string, w io.Writer) error {
 }
 
 func cmdLandIn(dir, workspace, agent, runID string, args []string, w io.Writer) error {
-	return cmdLandWithTrust(dir, workspace, agent, runID, args, w, nil)
+	return cmdLandWithTrust(context.Background(), dir, workspace, agent, runID, args, w, nil)
 }
 
-func cmdLandWithTrust(dir, workspace, agent, runID string, args []string, w io.Writer, trustError func(error) error) error {
+func cmdLandWithTrust(ctx context.Context, dir, workspace, agent, runID string, args []string, w io.Writer, trustError func(error) error) error {
 	fs := flag.NewFlagSet("land", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "machine output")
 	delegated := fs.Bool("delegated", false, "run a named branch's land command in its worktree")
@@ -136,6 +138,7 @@ func cmdLandWithTrust(dir, workspace, agent, runID string, args []string, w io.W
 	if err != nil {
 		return err
 	}
+	s.ctx = ctx
 	out := landOut{Branch: s.branch}
 	switch {
 	case s.branch == "" || s.branch == s.c.Main:
@@ -165,7 +168,11 @@ func cmdLandWithTrust(dir, workspace, agent, runID string, args []string, w io.W
 		out.Next = "set landCommand in the target contract to land a named branch through Dev flow"
 		return emitLand(w, *asJSON, out, 1)
 	}
-	if msg, tail, logPath := gateOnTarget(s, tc, source); msg != "" {
+	msg, tail, logPath := gateOnTarget(s, tc, source)
+	if ctx.Err() != nil {
+		return errStopped
+	}
+	if msg != "" {
 		out.Next, out.Tail, out.Log = msg, tail, logPath
 		return emitLand(w, *asJSON, out, 1)
 	}
@@ -192,7 +199,7 @@ func cmdLandWithTrust(dir, workspace, agent, runID string, args []string, w io.W
 	cmd := exec.Command("/bin/sh", "-c", out.Command)
 	cmd.Dir = root
 	cmd.Env = childenv.Project()
-	out.Tail, err = runLandCommand(cmd, out.Log)
+	out.Tail, err = runLandCommand(ctx, cmd, s.repo.CommonDir, out.Log)
 	out.Receipt = readLandReceipt(out.Log, s.branch)
 	if out.Receipt != nil {
 		tail := out.Tail
@@ -258,7 +265,13 @@ func landConflicts(s *session) error {
 	return fmt.Errorf("could not check for merge conflicts with %s: %w", s.c.Main, err)
 }
 
-func runLandCommand(cmd *exec.Cmd, path string) (string, error) {
+// runLandCommand runs the command that can move the main branch. A restart does
+// not stop it half way: it finishes on its own, with its output in the log.
+func runLandCommand(ctx context.Context, cmd *exec.Cmd, commonDir, path string) (string, error) {
+	repository, err := filepath.EvalSymlinks(commonDir)
+	if err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
@@ -268,7 +281,7 @@ func runLandCommand(cmd *exec.Cmd, path string) (string, error) {
 	}
 	defer log.Close()
 	cmd.Stdout, cmd.Stderr = log, log
-	err = cmd.Run()
+	err = group.Land(ctx, cmd, repository)
 	if size, seekErr := log.Seek(0, io.SeekEnd); seekErr == nil {
 		log.Seek(max(0, size-8192), io.SeekStart)
 	}

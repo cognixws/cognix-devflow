@@ -8,11 +8,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/internal/glob"
@@ -52,6 +54,13 @@ func run(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-c", "core.fsmonitor=false"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(childenv.Project(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	// A stop signals this process's group. Git would answer it with an error
+	// that reads as a failed check, so it ends by itself: it is short.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// With these attributes Go no longer names a folder that is gone.
+	if _, err := os.Stat(dir); dir != "" && err != nil {
+		return "", err
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

@@ -1,0 +1,303 @@
+package group
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// As a helper this binary keeps a command in a session of its own, as a
+// wrapper that runs a gate does.
+func TestMain(m *testing.M) {
+	if script := os.Getenv("GROUP_TEST_SESSION"); script != "" {
+		cmd := exec.Command("/bin/sh", "-c", script)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.Run()
+		os.Exit(0)
+	}
+	Grace = 300 * time.Millisecond
+	os.Exit(m.Run())
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for until := time.Now().Add(10 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("never: " + what)
+		}
+	}
+}
+
+func lines(path string) []string {
+	b, _ := os.ReadFile(path)
+	return strings.Fields(string(b))
+}
+
+func aliveID(pid string) bool {
+	n, _ := strconv.Atoi(pid)
+	for _, p := range list() {
+		if p.PID == n {
+			return true
+		}
+	}
+	return false
+}
+
+const forever = "while :; do sleep 0.05; done"
+
+// A stop ends everything the command started, and never reads as success.
+func TestStopEndsAllItStarted(t *testing.T) {
+	self, _ := os.Executable()
+	session := func(script string) string { return fmt.Sprintf("GROUP_TEST_SESSION=%q %s", script, self) }
+	for _, tc := range []struct {
+		name, script string // each process adds its PID to the file pids
+		n            int
+		log          string
+	}{
+		{"asked to end", `trap 'echo asked >> log; exit 0' TERM; echo $$ >> pids; ` + forever, 1, "asked"},
+		{"ignores it", `trap '' TERM; echo $$ >> pids; ` + forever, 1, ""},
+		{"leaves a child behind", `(trap '' TERM; echo x >> pids2; ` + forever + `) & echo $! >> pids; echo $$ >> pids; wait`, 2, ""},
+		{"keeps a session of its own that ignores it", `echo $$ >> pids; ` + session(`trap '' TERM; echo \$\$ >> pids; `+forever), 2, ""},
+		{"keeps one, and ends before it", `trap 'exit 0' TERM; ` + session(`trap '' TERM; echo \$\$ >> pids; `+forever) + ` & echo $$ >> pids; wait`, 2, ""},
+	} {
+		for _, deadline := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, deadline %v", tc.name, deadline), func(t *testing.T) {
+				t.Parallel()
+				dir, records := t.TempDir(), t.TempDir()
+				ctx, cancel := context.WithCancel(With(context.Background(), Life{Records: records}))
+				want := context.Canceled
+				if deadline {
+					ctx, cancel = context.WithTimeout(ctx, 700*time.Millisecond)
+					want = context.DeadlineExceeded
+				}
+				defer cancel()
+				cmd := exec.Command("/bin/sh", "-c", tc.script)
+				cmd.Dir = dir
+				done := make(chan error, 1)
+				go func() { done <- Run(ctx, cmd) }()
+				eventually(t, "it starts", func() bool { return len(lines(dir+"/pids")) == tc.n && len(Left(records)) == 1 })
+				if !deadline {
+					cancel()
+				}
+				if err := <-done; !errors.Is(err, want) {
+					t.Fatalf("answered %v", err)
+				}
+				for _, pid := range lines(dir + "/pids") {
+					if aliveID(pid) {
+						t.Errorf("%s is still there", pid)
+						n, _ := strconv.Atoi(pid)
+						syscall.Kill(n, syscall.SIGKILL)
+					}
+				}
+				if log := strings.Join(lines(dir+"/log"), " "); !deadline && log != tc.log || deadline && log != "" {
+					t.Errorf("log %q", log)
+				}
+				if n := len(Left(records)); n != 0 {
+					t.Errorf("%d records left", n)
+				}
+			})
+		}
+	}
+}
+
+// late is a context that has ended once a file exists, before its Done says so.
+type late struct {
+	context.Context
+	path string
+}
+
+func (c late) Err() error {
+	if _, err := os.Stat(c.path); err == nil {
+		return context.Canceled
+	}
+	return nil
+}
+
+// A land command that started is not stopped, and answers as usual.
+func TestALandCommandFinishes(t *testing.T) {
+	out := t.TempDir()
+	ctx, cancel := context.WithCancel(With(context.Background(), Life{Records: out + "/records"}))
+	cmd := exec.Command("/bin/sh", "-c", "echo x > started; while [ ! -e go ]; do sleep 0.02; done; echo x > landed")
+	cmd.Dir = out
+	done := make(chan error, 1)
+	go func() { done <- Land(ctx, cmd, "/repository") }()
+	eventually(t, "it starts", func() bool { return len(lines(out+"/started")) == 1 && len(Left(out+"/records")) == 1 })
+	if r := Left(out + "/records")[0]; !r.Land || r.Dir != "/repository" || r.Gone() {
+		t.Fatalf("%+v", r)
+	}
+	cancel()
+	if !Idle(0) {
+		t.Fatal("a stop waits for it")
+	}
+	time.Sleep(2 * Grace)
+	os.WriteFile(out+"/go", nil, 0o600)
+	if err := <-done; err != nil || len(lines(out+"/landed")) != 1 || len(Left(out+"/records")) != 0 {
+		t.Fatalf("%v, landed %v", err, lines(out+"/landed"))
+	}
+}
+
+func TestRunAnswersTheCommand(t *testing.T) {
+	records := t.TempDir()
+	ctx := With(context.Background(), Life{Records: records})
+	if err := Run(ctx, exec.Command("true")); err != nil {
+		t.Fatal(err)
+	}
+	var exit *exec.ExitError
+	if err := Run(ctx, exec.Command("/bin/sh", "-c", "exit 7")); !errors.As(err, &exit) || exit.ExitCode() != 7 {
+		t.Fatal(err)
+	}
+	if err := Run(ctx, exec.Command("/no/such/command")); err == nil {
+		t.Fatal("no error")
+	}
+	// The end can come once the command passed and before anyone knows it.
+	ended := filepath.Join(t.TempDir(), "ended")
+	if err := Run(late{ctx, ended}, exec.Command("touch", ended)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("answered %v", err)
+	}
+	// Nothing starts after the end, nor once whoever asked is gone.
+	over, cancel := context.WithCancel(ctx)
+	cancel()
+	gone := With(context.Background(), Life{Records: records, Alive: func() bool { return false }})
+	for _, ctx := range []context.Context{over, gone} {
+		out := filepath.Join(t.TempDir(), "ran")
+		if err := Run(ctx, exec.Command("touch", out)); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		if err := Land(ctx, exec.Command("touch", out), "/r"); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(out); err == nil {
+			t.Fatal("it ran")
+		}
+	}
+	if len(Left(records)) != 0 || !Idle(0) {
+		t.Fatal("something is left")
+	}
+}
+
+// survivor is a command whose own process is not there to see it end.
+func survivor(t *testing.T, records, script string) (*Record, *exec.Cmd) {
+	t.Helper()
+	dir := t.TempDir()
+	cmd := exec.Command("/bin/sh", "-c", script)
+	cmd.Dir = dir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); cmd.Wait() })
+	eventually(t, "it starts", func() bool { return len(lines(dir+"/pids")) > 0 })
+	r := &Record{Dir: dir, Leader: identify(cmd.Process.Pid), Boot: bootID(), path: filepath.Join(records, "r.json")}
+	r.save()
+	return r, cmd
+}
+
+// A later process recognises what an earlier one left by PID and start time,
+// never by one of them.
+func TestLeftFromAnEarlierProcess(t *testing.T) {
+	stubborn := `trap '' TERM; echo $$ >> pids; ` + forever
+	for _, tc := range []struct {
+		name   string
+		script string
+		change func(*Record, *exec.Cmd)
+		waits  bool // something of it may be left
+		ends   bool // End may signal it
+	}{
+		{"the same process", stubborn, func(*Record, *exec.Cmd) {}, true, true},
+		{"the PID of another process", stubborn, func(r *Record, _ *exec.Cmd) { r.Leader.Start = "1" }, false, false},
+		{"from an earlier boot", stubborn, func(r *Record, _ *exec.Cmd) { r.Boot = "other" }, false, false},
+		{"the leader ended, its group did not", `(trap '' TERM; ` + forever + `) & echo $! >> pids; wait`, func(_ *Record, c *exec.Cmd) { c.Process.Kill(); c.Wait() }, true, false},
+		{"the same, with its processes known", `(trap '' TERM; ` + forever + `) & echo $! >> pids; wait`, func(r *Record, c *exec.Cmd) {
+			r.processes(list())
+			c.Process.Kill()
+			c.Wait()
+		}, true, true},
+		{"all ended", stubborn, func(_ *Record, c *exec.Cmd) { c.Process.Kill(); c.Wait() }, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			records := t.TempDir()
+			r, cmd := survivor(t, records, tc.script)
+			tc.change(r, cmd)
+			r.save()
+			left := Left(records)
+			if len(left) != 1 || left[0].Dir != r.Dir || left[0].Leader != r.Leader {
+				t.Fatalf("read %+v", left)
+			}
+			if tc.waits {
+				if left[0].Gone() {
+					t.Fatal("not waited for")
+				}
+				if n := len(End(left, Grace)); (n == 0) != tc.ends {
+					t.Fatalf("%d left after End", n)
+				}
+			} else {
+				End(left, Grace)
+				eventually(t, "it is gone", left[0].Gone)
+				if len(Left(records)) != 0 {
+					t.Fatal("the record stays")
+				}
+			}
+			pid := lines(r.Dir + "/pids")[0]
+			if there := aliveID(pid); there == (tc.ends || tc.name == "all ended") {
+				t.Fatalf("process alive: %v", there)
+			}
+			if tc.waits && !tc.ends { // it is waited for until it ends
+				n, _ := strconv.Atoi(pid)
+				syscall.Kill(n, syscall.SIGKILL)
+				eventually(t, "it is gone", left[0].Gone)
+			}
+		})
+	}
+	// A land command is over when its leader is, whatever it left running.
+	records := t.TempDir()
+	r, cmd := survivor(t, records, forever+` & echo $! >> pids; wait`)
+	r.Land = true
+	if r.Gone() {
+		t.Fatal("the land command still runs")
+	}
+	cmd.Process.Kill()
+	cmd.Wait()
+	if !r.Gone() || len(Left(records)) != 0 {
+		t.Fatal("the land command ended")
+	}
+	// What is not a record is left alone.
+	os.WriteFile(filepath.Join(records, "x.json"), []byte("{"), 0o600)
+	if len(Left(records)) != 0 {
+		t.Fatal("read a broken record")
+	}
+}
+
+// Where there is no /proc the same facts come from ps.
+func TestListFromPS(t *testing.T) {
+	cmd := exec.Command("sleep", "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	find := func(all []process) (p process) {
+		for _, x := range all {
+			if x.PID == cmd.Process.Pid {
+				p = x
+			}
+		}
+		return p
+	}
+	one, every := find(fromPS("-p", strconv.Itoa(cmd.Process.Pid))), find(fromPS("-ax"))
+	if one.PID == 0 || one != every || one.parent != os.Getpid() || one.group != one.PID || len(one.Start) < 15 {
+		t.Fatalf("%+v, %+v", one, every)
+	}
+	if p := find(list()); p.parent != one.parent || p.group != one.group || p.ID != identify(p.PID) {
+		t.Fatalf("%+v, ps says %+v", p, one)
+	}
+	cmd.Process.Kill()
+	eventually(t, "an ended process is not listed", func() bool { return find(fromPS("-ax")).PID == 0 && find(list()).PID == 0 })
+}

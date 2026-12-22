@@ -1,6 +1,7 @@
 package goaffected
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,7 +52,7 @@ func TestPackages(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := Packages(dir, tc.changed)
+			got, err := Packages(context.Background(), dir, tc.changed)
 			if err != nil {
 				t.Fatal(err)
 			}

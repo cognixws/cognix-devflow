@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/cognixws/cognix-devflow/internal/glob"
 	"github.com/cognixws/cognix-devflow/internal/scope"
 	"github.com/cognixws/cognix-devflow/internal/validate"
 )
@@ -137,7 +139,7 @@ func cmdCheck(args []string, w io.Writer) error {
 	s.ctx = ctx
 	res := s.runChecks(plan, !*fresh, changed)
 	if ctx.Err() != nil {
-		return exitError{stoppedExit}
+		return errStopped
 	}
 	out := checkResultOut{OK: allOK(res), Checks: res, Plan: nonNil(plan), Why: why}
 	if *asJSON {
@@ -207,6 +209,16 @@ func lastLines(s string, n int) []string {
 	return ls
 }
 
+// generates says whether path is one the contract's commands write.
+func (s *session) generates(path string) bool {
+	for _, g := range s.c.Generated {
+		if glob.Any(g.Files, path) {
+			return true
+		}
+	}
+	return false
+}
+
 // Only the hosted parent can turn this exit into a completed close.
 const reviewPending = 4
 
@@ -232,13 +244,28 @@ func cmdClose(args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("close", flag.ContinueOnError)
 	strict := fs.Bool("strict", false, "owed documents fail the close (used before landing)")
 	asJSON := fs.Bool("json", false, "machine output")
+	resumed := fs.Bool("resumed", false, "go on after a restart cut this close")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	ctx, release := commandLife()
+	defer release()
 	s, err := openSession(false)
 	if err != nil {
 		return err
 	}
+	if *resumed && len(s.dirty) > 0 && !slices.ContainsFunc(s.dirty, func(p string) bool { return !s.generates(p) }) {
+		// The generated files are written once the checks passed. A restart can
+		// leave them half made, and only their own commands can finish them.
+		validate.Regenerate(ctx, s.repo.Root, s.c)
+		if ctx.Err() != nil {
+			return errStopped
+		}
+		if s, err = openSession(false); err != nil {
+			return err
+		}
+	}
+	s.ctx = ctx
 	out := closeOut{Branch: s.branch, Base: s.base, Head: s.head, Ahead: s.ahead, Behind: s.behind,
 		Commits: []string{}, ChangedFiles: nonNil(s.changed), Selection: s.selected, Checks: []checkOut{}, Findings: []validate.Finding{}, TopicsTouched: []string{}}
 	switch {
@@ -258,12 +285,9 @@ func cmdClose(args []string, w io.Writer) error {
 		return finishClose(w, out, *asJSON, 1)
 	}
 	out.Commits, _ = s.repo.Log(s.base, s.head)
-	ctx, release := commandLife()
-	defer release()
-	s.ctx = ctx
 	out.Checks = s.runChecks(s.selected.Checks, true, s.changed)
 	if ctx.Err() != nil {
-		return exitError{stoppedExit}
+		return errStopped
 	}
 	if s.changedDuringChecks {
 		out.Refused = "The checkout changed during checks. Verify your changes and close again."
@@ -271,6 +295,9 @@ func cmdClose(args []string, w io.Writer) error {
 		return finishClose(w, out, *asJSON, 1)
 	}
 	findings, err := s.findings(true)
+	if ctx.Err() != nil {
+		return errStopped
+	}
 	if err != nil {
 		return err
 	}

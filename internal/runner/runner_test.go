@@ -4,11 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/cognixws/cognix-devflow/internal/group"
 )
 
 func spec(t *testing.T, cmd string) Spec {
@@ -81,43 +81,37 @@ func TestParseQuarantine(t *testing.T) {
 // A stopped check is asked to end, because it may hold commands in process
 // groups of its own, and it is neither retried nor a pass.
 func TestRunStopsWithItsContext(t *testing.T) {
-	grace := StopGrace
-	StopGrace = 400 * time.Millisecond
-	defer func() { StopGrace = grace }()
-	for _, tc := range []struct{ name, command, want string }{
-		{"asked to end", `trap 'echo asked >> log; exit 0' TERM; echo start >> log; while :; do sleep 0.05; done`, "start\nasked\n"},
-		{"ignores it", `trap '' TERM; echo start >> log; while :; do sleep 0.05; done`, "start\n"},
-		{"leaves a child behind", `(trap '' TERM; while :; do sleep 0.05; done) & echo start >> log; wait`, "start\n"},
+	grace := group.Grace
+	group.Grace = 300 * time.Millisecond
+	defer func() { group.Grace = grace }()
+	report := `echo '<testsuite><testcase classname="a" name="Known"><failure/></testcase></testsuite>' > r.xml; `
+	for _, tc := range []struct{ name, command string }{
+		{"it ignores the stop", `trap '' TERM; echo x > started; while :; do sleep 0.05; done`},
+		{"it answers the stop with success", `trap 'exit 0' TERM; echo x > started; while :; do sleep 0.05; done`},
+		// A report that names only known failures so far is not a pass.
+		{"its report has only quarantined failures", report + `echo x > started; while :; do sleep 0.05; done`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
 			ctx, cancel := context.WithCancel(context.Background())
+			s := spec(t, tc.command)
+			s.JUnit, s.Quarantine = "r.xml", map[string]bool{"a.Known": true}
 			go func() {
+				defer cancel()
 				for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
-					if _, err := os.Stat(filepath.Join(dir, "log")); err == nil {
-						break
+					if _, err := os.Stat(filepath.Join(s.Dir, "started")); err == nil {
+						return
 					}
 				}
-				cancel()
 			}()
-			started := time.Now()
-			res := Run(ctx, Spec{Name: "unit", Dir: dir, LogPath: filepath.Join(dir, "unit.log"), Command: `echo $$ > pid; ` + tc.command, Timeout: 20 * time.Second})
-			if res.OK || res.Retried || res.TimedOut || time.Since(started) > 5*time.Second {
-				t.Fatalf("%+v after %s", res, time.Since(started))
-			}
-			if b, _ := os.ReadFile(filepath.Join(dir, "log")); string(b) != tc.want {
-				t.Fatalf("log %q", b)
-			}
-			b, _ := os.ReadFile(filepath.Join(dir, "pid"))
-			pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			for until := time.Now().Add(2 * time.Second); syscall.Kill(-pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
-				if time.Now().After(until) {
-					t.Fatal("the check's processes are still there")
-				}
+			if res := Run(ctx, s); res.OK || res.Retried || res.TimedOut || len(res.Quarantined) != 0 || !strings.Contains(res.Tail, "stopped with its run") {
+				t.Fatalf("%+v", res)
 			}
 		})
+	}
+	// Without a stop, the same report still passes.
+	s := spec(t, report+"exit 1")
+	s.JUnit, s.Quarantine = "r.xml", map[string]bool{"a.Known": true}
+	if res := Run(context.Background(), s); !res.OK || len(res.Quarantined) != 1 {
+		t.Fatalf("%+v", res)
 	}
 }

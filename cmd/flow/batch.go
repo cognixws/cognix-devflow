@@ -113,6 +113,7 @@ func (s *server) discover(dir, workspace string) *queueInfo {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", tc.Queue.List)
 	cmd.Dir = root
 	cmd.WaitDelay = time.Second
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // see gitx: it ends by itself
 	cmd.Env = append(childenv.Project(), "FLOW_QUEUE_DISCOVERY=1")
 	cmd.Stdin = bytes.NewReader(s.queueInput(workspace))
 	data, err := cmd.Output()
@@ -190,6 +191,7 @@ func (s *server) runBatch(run *Run, req startReq) error {
 		if err != nil {
 			return err
 		}
+		session.ctx = s.lifetime()
 		if session.branch != m.Branch || session.branch == session.c.Main || len(session.dirty) != 0 {
 			return fmt.Errorf("%s changed or has uncommitted files", m.Branch)
 		}
@@ -207,7 +209,9 @@ func (s *server) runBatch(run *Run, req startReq) error {
 		if err = landConflicts(session); err != nil {
 			return err
 		}
-		if msg, tail, path := gateOnTarget(session, tc, src); msg != "" {
+		if msg, tail, path := gateOnTarget(session, tc, src); s.isStopping() {
+			return errStopped
+		} else if msg != "" {
 			return fmt.Errorf("%s: %s\n%s\n%s", m.Branch, msg, tail, path)
 		}
 		checked = append(checked, session)
@@ -240,7 +244,10 @@ func (s *server) runBatch(run *Run, req startReq) error {
 	cmd.Dir = req.WorkDir
 	names, _ := json.Marshal(req.branches)
 	cmd.Env = append(childenv.Project(), "FLOW_LAND_BRANCHES="+string(names))
-	out.Tail, err = runLandCommand(cmd, out.Log)
+	out.Tail, err = runLandCommand(s.lifetime(), cmd, first.repo.CommonDir, out.Log)
+	if errors.Is(err, context.Canceled) {
+		return errStopped // before it started
+	}
 	out.OK = err == nil
 	var lines []string
 	for _, name := range req.branches {

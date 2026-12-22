@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/cognixws/cognix-devflow/internal/contract"
 	"github.com/cognixws/cognix-devflow/internal/gitx"
 	"github.com/cognixws/cognix-devflow/internal/goaffected"
+	"github.com/cognixws/cognix-devflow/internal/group"
 	"github.com/cognixws/cognix-devflow/internal/reuse"
 	"github.com/cognixws/cognix-devflow/internal/runner"
 	"github.com/cognixws/cognix-devflow/internal/scope"
@@ -165,6 +167,9 @@ func (s *session) runChecks(names []string, allowReuse bool, changed []string) [
 			}
 		}
 		cmdline, err := s.expand(ch, changed)
+		if s.ctx.Err() != nil {
+			return out
+		}
 		if err != nil {
 			out = append(out, checkOut{Result: runner.Result{Name: name, Tail: err.Error()}})
 			continue
@@ -179,9 +184,6 @@ func (s *session) runChecks(names []string, allowReuse bool, changed []string) [
 		if ch.TimeoutMin > 0 {
 			timeout = time.Duration(ch.TimeoutMin) * time.Minute
 		}
-		if s.ctx.Err() != nil {
-			return out
-		}
 		res := runner.Run(s.ctx, runner.Spec{
 			Name: name, Command: cmdline, Dir: s.repo.Root, ObserveCheckout: s.observeCheckout,
 			LogPath: filepath.Join(runDir, name+".log"),
@@ -189,6 +191,11 @@ func (s *session) runChecks(names []string, allowReuse bool, changed []string) [
 			Env: []string{"FLOW_BASE=" + s.base, "FLOW_HEAD=" + s.head, "FLOW_CHANGED_FILE=" + filepath.Join(runDir, "changed.txt")},
 		})
 		s.observeCheckout()
+		if s.ctx.Err() != nil {
+			// The store is shared by every worktree: a check that was stopped
+			// proves nothing, even when it seems to have passed.
+			return out
+		}
 		if res.OK && key != "" && !s.changedDuringChecks {
 			_ = store.Record(reuse.Stamp{Key: key, Check: name, Rev: s.head, At: time.Now().UTC()})
 		}
@@ -228,7 +235,7 @@ func (s *session) expand(ch contract.Check, changed []string) (string, error) {
 		return strings.ReplaceAll(ch.Run, "{affected}", ""), nil
 	}
 	if ch.Affected == goaffected.Keyword {
-		pkgs, err := goaffected.Packages(s.repo.Root, changed)
+		pkgs, err := goaffected.Packages(s.ctx, s.repo.Root, changed)
 		if err != nil {
 			return "", fmt.Errorf("affected packages: %w", err)
 		}
@@ -238,11 +245,12 @@ func (s *session) expand(ch contract.Check, changed []string) (string, error) {
 	cmd.Dir = s.repo.Root
 	cmd.Env = childenv.Project()
 	cmd.Stdin = strings.NewReader(strings.Join(changed, "\n") + "\n")
-	b, err := cmd.Output()
-	if err != nil {
+	var list bytes.Buffer
+	cmd.Stdout = &list
+	if err := group.Run(s.ctx, cmd); err != nil {
 		return "", fmt.Errorf("affected command failed: %w", err)
 	}
-	return strings.ReplaceAll(ch.Run, "{affected}", strings.Join(strings.Fields(string(b)), " ")), nil
+	return strings.ReplaceAll(ch.Run, "{affected}", strings.Join(strings.Fields(list.String()), " ")), nil
 }
 
 func (s *session) recordFlakes(check string, tests []string) {
@@ -256,7 +264,7 @@ func (s *session) recordFlakes(check string, tests []string) {
 }
 
 func (s *session) findings(withGenerated bool) ([]validate.Finding, error) {
-	fs, err := validate.Run(validate.Input{
+	fs, err := validate.Run(s.ctx, validate.Input{
 		Repo: s.repo, Contract: s.c, Base: s.base, Head: s.head, Branch: s.branch,
 		Date: time.Now().Format("2006-01-02"),
 	}, withGenerated)

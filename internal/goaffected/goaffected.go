@@ -7,6 +7,7 @@ package goaffected
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"os/exec"
 	"path"
@@ -14,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/cognixws/cognix-devflow/internal/childenv"
+	"github.com/cognixws/cognix-devflow/internal/group"
 )
 
 // Keyword is the value of checks.<name>.affected that selects this package
@@ -23,7 +25,7 @@ const Keyword = "@go-importers"
 // Packages answers the import paths to test for changed paths
 // (slash-separated, relative to root), sorted. Nothing resolved answers
 // none: the check's own fallback (often ./...) then decides.
-func Packages(root string, changed []string) ([]string, error) {
+func Packages(ctx context.Context, root string, changed []string) ([]string, error) {
 	start := map[string]bool{}
 	for _, p := range changed {
 		p = strings.TrimPrefix(strings.TrimSpace(p), "./")
@@ -33,13 +35,13 @@ func Packages(root string, changed []string) ([]string, error) {
 		// Walk up from the path's folder: a changed embedded file (an SQL
 		// migration, a template) belongs to the nearest package above it.
 		for d := path.Dir(p); d != "." && d != "/"; d = path.Dir(d) {
-			if pkg, ok := list(root, "./"+d); ok {
+			if pkg, ok := list(ctx, root, "./"+d); ok {
 				start[pkg] = true
 				break
 			}
 		}
 		if path.Dir(p) == "." && strings.HasSuffix(p, ".go") {
-			if pkg, ok := list(root, "."); ok {
+			if pkg, ok := list(ctx, root, "."); ok {
 				start[pkg] = true
 			}
 		}
@@ -51,14 +53,15 @@ func Packages(root string, changed []string) ([]string, error) {
 		"{{.ImportPath}} {{join .Deps \" \"}} {{join .TestImports \" \"}} {{join .XTestImports \" \"}}", "./...")
 	cmd.Env = childenv.Project()
 	cmd.Dir = root
-	var errb bytes.Buffer
-	cmd.Stderr = &errb
-	out, err := cmd.Output()
-	if err != nil {
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := group.Run(ctx, cmd); ctx.Err() != nil {
+		return nil, ctx.Err()
+	} else if err != nil {
 		return nil, fmt.Errorf("go list: %v: %s", err, strings.TrimSpace(errb.String()))
 	}
 	picked := map[string]bool{}
-	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc := bufio.NewScanner(&out)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
 	for sc.Scan() {
 		f := strings.Fields(sc.Text())
@@ -83,14 +86,15 @@ func Packages(root string, changed []string) ([]string, error) {
 	return pkgs, nil
 }
 
-func list(root, pattern string) (string, bool) {
+func list(ctx context.Context, root, pattern string) (string, bool) {
 	cmd := exec.Command("go", "list", pattern)
 	cmd.Env = childenv.Project()
 	cmd.Dir = root
-	b, err := cmd.Output()
-	if err != nil {
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := group.Run(ctx, cmd); err != nil || ctx.Err() != nil {
 		return "", false
 	}
-	s := strings.TrimSpace(string(b))
+	s := strings.TrimSpace(out.String())
 	return s, s != "" && !strings.Contains(s, "\n")
 }

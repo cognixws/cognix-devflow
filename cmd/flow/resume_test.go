@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cognixws/cognix-devflow/internal/group"
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 )
 
@@ -57,6 +59,8 @@ func newApp(t *testing.T, dir, section string) *app {
 			writeJSON(w, hostapi.Project{Found: true, Trusted: true, Digest: a.digest, Section: json.RawMessage(section)})
 		case path == "workspaces":
 			writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: a.dir, ExtensionOn: true}}})
+		case path == "work/streams":
+			writeJSON(w, map[string]any{"streams": []hostapi.WorkStream{{WorkspaceID: "w1", Branch: "feature", AgentID: "a1"}}})
 		case path == "agents":
 			writeJSON(w, map[string]any{"agents": []hostapi.Agent{{ID: "a1", WorkDir: a.dir}}})
 		case path == "checks":
@@ -146,6 +150,14 @@ func entries(path string) []string {
 	return strings.Fields(string(b))
 }
 
+func entriesOf(dir string) (names []string) {
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
 func alive(path string) bool {
 	for _, l := range entries(path) {
 		if pid, err := strconv.Atoi(l); err == nil && syscall.Kill(pid, 0) == nil {
@@ -165,11 +177,16 @@ func alive(path string) bool {
 //	HEAD moved meanwhile                | the new commit is checked and reviewed
 //	the contract changed meanwhile      | the close refuses
 //	the process was killed              | its checks end by themselves
+//	the check ignores the stop          | killed before the process ends
+//	its own command was killed too      | the next start ends the check first
+//	generated files are made            | made again, half made ones too
+//
+// The old copy of a check and the new one never run at once.
 func TestRunsGoOnAfterARestart(t *testing.T) {
 	// slow records its shell and waits for the file "go".
-	setup := func(t *testing.T) (dir, out, data string, a *app) {
+	setup := func(t *testing.T, before string) (dir, out, data string, a *app) {
 		out, data = t.TempDir(), t.TempDir()
-		slow := fmt.Sprintf(`echo $$ >> %[1]s/slow; while [ ! -e %[1]s/go ]; do sleep 0.02; done && rm -f %[1]s/pid`, out)
+		slow := before + fmt.Sprintf(`for p in $(cat %[1]s/slow 2>/dev/null); do kill -0 $p 2>/dev/null && echo $p >> %[1]s/overlap; done; echo $$ >> %[1]s/slow; while [ ! -e %[1]s/go ]; do sleep 0.02; done && rm -f %[1]s/pid`, out)
 		section := fmt.Sprintf(`{"flow":1,"full":"true","checks":{"fast":{"run":%q,"when":["change"]},"slow":{"run":%q,"when":["change"]}},"review":{"provider":"review","on":"close","require":"PASS"}}`, "echo x >> "+out+"/fast", slow)
 		dir = repo(t)
 		write(t, dir, map[string]string{".picode.json": `{"extensions":{"devflow":` + section + `}}`})
@@ -190,14 +207,24 @@ func TestRunsGoOnAfterARestart(t *testing.T) {
 		return out
 	}
 
+	stubborn := "trap '' TERM; "
 	for _, tc := range []struct {
-		name  string
-		sig   syscall.Signal
-		alone bool
-	}{{"while a check runs", syscall.SIGTERM, false}, {"told alone while a check runs", syscall.SIGTERM, true}, {"killed while a check runs", syscall.SIGKILL, true}} {
+		name   string
+		sig    syscall.Signal
+		alone  bool
+		before string
+	}{
+		{"while a check runs", syscall.SIGTERM, false, ""},
+		{"told alone while a check runs", syscall.SIGTERM, true, ""},
+		{"killed while a check runs", syscall.SIGKILL, true, ""},
+		{"killed, and started again later", syscall.SIGKILL, true, ""},
+		{"while a check that ignores the stop runs", syscall.SIGTERM, false, stubborn},
+		{"killed while a check that ignores the stop runs", syscall.SIGKILL, true, stubborn},
+		{"killed with its commands while a check runs", syscall.SIGKILL, false, stubborn},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir, out, data, a := setup(t)
+			dir, out, data, a := setup(t, tc.before)
 			p := startProcess(t, a, data)
 			run := p.ask(t, "close", dir, nil)
 			eventually(t, "slow starts", func() bool { return len(entries(out+"/slow")) == 1 })
@@ -205,7 +232,12 @@ func TestRunsGoOnAfterARestart(t *testing.T) {
 			if tc.sig == syscall.SIGTERM && alive(out+"/slow") {
 				t.Fatal("the check outlived the process")
 			}
-			eventually(t, "the check ends", func() bool { return !alive(out + "/slow") })
+			if tc.sig == syscall.SIGKILL && !alive(out+"/slow") {
+				t.Fatal("the check did not outlive the process: this proves nothing")
+			}
+			if strings.HasSuffix(tc.name, "later") {
+				eventually(t, "the check ends by itself", func() bool { return !alive(out + "/slow") })
+			}
 			p = startProcess(t, a, data)
 			eventually(t, "slow starts again", func() bool { return len(entries(out+"/slow")) == 2 })
 			// Whoever asks again meets the same run.
@@ -217,6 +249,12 @@ func TestRunsGoOnAfterARestart(t *testing.T) {
 			if !got.OK || got.Review.Verdict != "PASS" || len(entries(out+"/fast")) != 1 || len(entries(out+"/slow")) != 2 || len(a.asked) != 1 {
 				t.Fatalf("%+v, fast %v, slow %v, %d reviews", got, entries(out+"/fast"), entries(out+"/slow"), len(a.asked))
 			}
+			if both := entries(out + "/overlap"); len(both) != 0 {
+				t.Fatalf("the check ran beside its old copy %v", both)
+			}
+			if left := entriesOf(filepath.Join(data, "running")); len(left) != 0 {
+				t.Fatalf("records left: %v", left)
+			}
 			b, _ := os.ReadFile(filepath.Join(data, "runs", run.ID+".json"))
 			if strings.Contains(string(b), `"resume"`) || !strings.Contains(string(b), `"done"`) {
 				t.Fatalf("a finished run keeps its resume state: %s", b)
@@ -226,7 +264,7 @@ func TestRunsGoOnAfterARestart(t *testing.T) {
 
 	t.Run("while runs wait for a slot", func(t *testing.T) {
 		t.Parallel()
-		dir, out, data, a := setup(t)
+		dir, out, data, a := setup(t, "")
 		p := startProcess(t, a, data, "--parallel=1")
 		first := p.ask(t, "close", dir, nil)
 		eventually(t, "slow starts", func() bool { return len(entries(out+"/slow")) == 1 })
@@ -259,7 +297,7 @@ func TestRunsGoOnAfterARestart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir, out, data, a := setup(t)
+			dir, out, data, a := setup(t, "")
 			write(t, out, map[string]string{"go": ""})
 			a.set(func() { a.verdict = "" })
 			p := startProcess(t, a, data)
@@ -418,7 +456,8 @@ func TestCloseWaitsForTheApp(t *testing.T) {
 // runs in the process itself, and half of one would be lost.
 func TestNothingStartsWhileStopping(t *testing.T) {
 	for _, kind := range []string{"land", "close"} {
-		s := &server{data: t.TempDir(), sem: make(chan struct{}, 1), runs: map[string]*Run{}, done: map[string]chan struct{}{}, stop: make(chan struct{})}
+		s := &server{data: t.TempDir(), sem: make(chan struct{}, 1), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+		s.life, s.end = context.WithCancel(context.Background())
 		run := &Run{ID: "r1", Kind: kind, State: "running", StartedAt: time.Now()}
 		s.runs["r1"] = run
 		s.save(run)
@@ -443,7 +482,8 @@ func TestRunsKeepTheirPlace(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("#!/bin/sh\nbasename \"$PWD\" >> "+out+"/order\necho '{}'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	s := &server{data: t.TempDir(), exe: exe, sem: make(chan struct{}, 1), runs: map[string]*Run{}, done: map[string]chan struct{}{}, stop: make(chan struct{})}
+	s := &server{data: t.TempDir(), exe: exe, sem: make(chan struct{}, 1), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	s.life, s.end = context.WithCancel(context.Background())
 	const n = 12
 	var want []string
 	for i := range n {
@@ -465,5 +505,364 @@ func TestRunsKeepTheirPlace(t *testing.T) {
 	eventually(t, "all end", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.done) == 0 })
 	if got := entries(out + "/order"); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("ran %v", got)
+	}
+}
+
+// branch is a feature branch under a contract that main already has.
+func branch(t *testing.T, section string, files map[string]string) string {
+	t.Helper()
+	dir := repo(t)
+	all := map[string]string{".picode.json": `{"extensions":{"devflow":` + section + `}}`}
+	for name, text := range files {
+		all[name] = text
+	}
+	write(t, dir, all)
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-qm", "contract")
+	git(t, dir, "switch", "-qc", "feature")
+	write(t, dir, map[string]string{"change": "test"})
+	git(t, dir, "add", "change")
+	git(t, dir, "commit", "-qm", "change")
+	return dir
+}
+
+// A check that a restart stopped has not passed, even when its report so far
+// names only failures the project expects. The store of passes is shared by
+// every worktree, so a wrong one would outlive the run.
+func TestAStoppedCheckIsNotAPass(t *testing.T) {
+	out, data := t.TempDir(), t.TempDir()
+	cmd := fmt.Sprintf(`echo $$ >> %[1]s/unit; mkdir -p reports; echo '<testsuite><testcase classname="a" name="Known"><failure/></testcase></testsuite>' > reports/a.xml; [ -e %[1]s/second ] && { rm reports/a.xml; exit 9; }; touch %[1]s/ready; sleep 30`, out)
+	section := fmt.Sprintf(`{"flow":1,"full":"true","quarantine":"quarantine.txt","checks":{"unit":{"run":%q,"when":["change"],"junit":"reports/*.xml"}}}`, cmd)
+	dir := branch(t, section, map[string]string{"quarantine.txt": "a.Known flaky\n", ".gitignore": "reports\n"})
+	a := newApp(t, dir, section)
+	p := startProcess(t, a, data)
+	run := p.ask(t, "close", dir, nil)
+	eventually(t, "the report is there", func() bool { return len(entriesOf(out)) == 2 })
+	p.end(t, syscall.SIGTERM, false)
+	if b, _ := os.ReadFile(filepath.Join(dir, ".git/picode-devflow/green.jsonl")); len(b) != 0 {
+		t.Fatalf("a stopped check was saved as passed: %s", b)
+	}
+	write(t, out, map[string]string{"second": ""})
+	p = startProcess(t, a, data)
+	// It runs again, and fails twice: once more on the retry.
+	if got := p.ask(t, "wait", dir, map[string]any{"run": run.ID}); got.ExitCode != 1 || len(entries(out+"/unit")) != 3 {
+		t.Fatalf("exit %d after %d starts: %s", got.ExitCode, len(entries(out+"/unit")), got.Result)
+	}
+}
+
+// fileContext ends when a file appears.
+type fileContext struct {
+	context.Context
+	path string
+}
+
+func (c fileContext) Err() error {
+	if _, err := os.Stat(c.path); err == nil {
+		return context.Canceled
+	}
+	return nil
+}
+
+// The stop can also come after the check passed and before that is saved.
+func TestAPassIsNotSavedAfterTheStop(t *testing.T) {
+	out := t.TempDir()
+	dir := branch(t, fmt.Sprintf(`{"flow":1,"full":"true","checks":{"unit":{"run":%q,"when":["change"]}}}`, "touch "+out+"/passed"), nil)
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, out, map[string]string{"bin/git": fmt.Sprintf("#!/bin/sh\n[ -e %[1]s/passed ] && touch %[1]s/stopped\nexec %[2]s \"$@\"\n", out, real)})
+	os.Chmod(out+"/bin/git", 0o755)
+	t.Setenv("PATH", out+"/bin:"+os.Getenv("PATH"))
+	s, err := openSessionIn(dir, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ctx = fileContext{context.Background(), out + "/stopped"}
+	s.runChecks([]string{"unit"}, true, s.changed)
+	if _, err := os.Stat(out + "/passed"); err != nil || s.ctx.Err() == nil {
+		t.Fatal("the stop did not come after the pass")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, ".git/picode-devflow/green.jsonl")); len(b) != 0 {
+		t.Fatalf("saved: %s", b)
+	}
+}
+
+// The commands that write generated files are part of the close: a restart
+// runs them again. One that was cut can leave its file half made, which is
+// not a change somebody forgot to commit.
+func TestGeneratedFilesAfterARestart(t *testing.T) {
+	for _, tc := range []struct {
+		name, half string // what the cut command leaves in the file
+		other      string // and in a file no command writes
+		code       int
+		said       string
+	}{
+		{"nothing written yet", "", "", 0, ""},
+		{"half made", "half", "", 0, ""},
+		{"half made beside a change of somebody", "half", "mine", 1, "2 uncommitted path(s): commit or discard them first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, data := t.TempDir(), t.TempDir()
+			gen := fmt.Sprintf(`echo x >> %[1]s/gen; if [ ! -e %[1]s/go ]; then [ -z "%[2]s" ] || echo %[2]s > made; touch %[1]s/ready; sleep 30; fi; echo whole > made`, out, tc.half)
+			section := fmt.Sprintf(`{"flow":1,"full":"true","checks":{"unit":{"run":%q,"when":["change"]}},"generated":[{"run":%q,"files":["made"]}]}`, "echo x >> "+out+"/unit", gen)
+			dir := branch(t, section, map[string]string{"made": "whole\n", "other": "theirs\n"})
+			a := newApp(t, dir, section)
+			p := startProcess(t, a, data)
+			run := p.ask(t, "close", dir, nil)
+			eventually(t, "the command runs", func() bool { _, err := os.Stat(out + "/ready"); return err == nil })
+			p.end(t, syscall.SIGTERM, false)
+			write(t, out, map[string]string{"go": ""})
+			if tc.other != "" {
+				write(t, dir, map[string]string{"other": tc.other})
+			}
+			p = startProcess(t, a, data)
+			got := p.ask(t, "wait", dir, map[string]any{"run": run.ID})
+			var close closeOut
+			json.Unmarshal(got.Result, &close)
+			if got.State != "done" || got.ExitCode != tc.code || close.Refused != tc.said || len(entries(out+"/unit")) != 1 {
+				t.Fatalf("%s, exit %d, unit ran %d times: %s", got.State, got.ExitCode, len(entries(out+"/unit")), got.Result)
+			}
+			if b, _ := os.ReadFile(dir + "/other"); tc.other != "" && string(b) != tc.other {
+				t.Fatalf("somebody's change was lost: %q", b)
+			}
+		})
+	}
+}
+
+// A land is never resumed. A stop ends its checks, and nothing lands after it.
+// The project's land command may be changing the main branch: it finishes on
+// its own, and the next land waits for it.
+func TestALandWhenTheProcessStops(t *testing.T) {
+	setup := func(t *testing.T) (dir, out, data string, a *app, land func(p *process) *Run) {
+		out, data = t.TempDir(), t.TempDir()
+		unit := fmt.Sprintf(`echo $$ >> %[1]s/unit; while [ ! -e %[1]s/checked ]; do sleep 0.02; done`, out)
+		command := fmt.Sprintf(`echo start >> %[1]s/land; echo $$ >> %[1]s/landing; while [ ! -e %[1]s/go ]; do sleep 0.02; done; echo end >> %[1]s/land; echo {branch} >/dev/null`, out)
+		section := fmt.Sprintf(`{"flow":1,"full":"true","landCommand":%q,"checks":{"unit":{"run":%q,"when":["change"]}}}`, command, unit)
+		dir = branch(t, section, nil)
+		a = newApp(t, dir, section)
+		return dir, out, data, a, func(p *process) *Run {
+			t.Helper()
+			run, err := call(p.info, "POST", "/runs", startReq{Kind: "land"}, issueProof(startReq{Kind: "land", Agent: "a1", Workspace: "w1", WorkDir: dir, RequestID: randHex(8)}, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return run
+		}
+	}
+	interrupted := func(t *testing.T, p *process, dir, id string) {
+		t.Helper()
+		run := p.ask(t, "wait", dir, map[string]any{"run": id})
+		if text := runResult(run).Content[0].Text; run.State != "interrupted" || !strings.Contains(text, "Look at the main branch first") {
+			t.Fatalf("%s: %s", run.State, text)
+		}
+	}
+
+	t.Run("its check stops", func(t *testing.T) {
+		t.Parallel()
+		dir, out, data, a, land := setup(t)
+		p := startProcess(t, a, data)
+		run := land(p)
+		eventually(t, "the check runs", func() bool { return len(entries(out+"/unit")) == 1 })
+		p.end(t, syscall.SIGTERM, false)
+		if alive(out + "/unit") {
+			t.Fatal("the check outlived the process")
+		}
+		write(t, out, map[string]string{"checked": "", "go": ""})
+		p = startProcess(t, a, data)
+		interrupted(t, p, dir, run.ID)
+		if got := entries(out + "/land"); len(got) != 0 {
+			t.Fatalf("it landed after the stop: %v", got)
+		}
+	})
+	t.Run("its land command finishes", func(t *testing.T) {
+		t.Parallel()
+		dir, out, data, a, land := setup(t)
+		write(t, out, map[string]string{"checked": ""})
+		p := startProcess(t, a, data)
+		first := land(p)
+		eventually(t, "the land command runs", func() bool { return len(entries(out+"/landing")) == 1 })
+		p.end(t, syscall.SIGTERM, false)
+		if !alive(out + "/landing") {
+			t.Fatal("the land command was cut half way")
+		}
+		p = startProcess(t, a, data)
+		interrupted(t, p, dir, first.ID)
+		second := land(p)
+		// A close is not held by it, and by then the land had time to start.
+		if run := p.ask(t, "close", dir, nil); second.ID == first.ID {
+			t.Fatalf("%+v", run)
+		} else if run = p.ask(t, "wait", dir, map[string]any{"run": run.ID}); run.ExitCode != 0 {
+			t.Fatalf("%+v", run)
+		}
+		if got := strings.Join(entries(out+"/land"), " "); got != "start" {
+			t.Fatalf("two lands at once: %s", got)
+		}
+		write(t, out, map[string]string{"go": ""})
+		if run := p.ask(t, "wait", dir, map[string]any{"run": second.ID}); run.State != "done" || run.ExitCode != 0 {
+			t.Fatalf("%+v", run)
+		}
+		if got := strings.Join(entries(out+"/land"), " "); got != "start end start end" {
+			t.Fatalf("landed %s", got)
+		}
+	})
+}
+
+// However a project lands, a stop during the checks is not followed by a land,
+// and the run keeps no result: it did not fail.
+func TestNothingLandsAfterTheStop(t *testing.T) {
+	t.Setenv("PICODE_EXT_TOKEN", "test")
+	t.Setenv("PICODE_CA_FILE", "")
+	for _, tc := range []struct {
+		name, command string
+		batch         bool
+	}{{"through Merge", "", false}, {"with its command", "echo {branch} > %s/landed", false}, {"a batch", "echo {branch} > %s/landed", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := t.TempDir()
+			command := ""
+			if tc.command != "" {
+				command = fmt.Sprintf(`"landCommand":%q,`, fmt.Sprintf(tc.command, out))
+			}
+			section := fmt.Sprintf(`{"flow":1,"full":"true",%s"checks":{"unit":{"run":%q,"when":["change"]}}}`, command, "echo $$ >> "+out+"/unit; sleep 30")
+			dir := branch(t, section, nil)
+			a := newApp(t, dir, section)
+			var merges atomic.Int32
+			a.down = func(path string) bool {
+				if path == "merge" {
+					merges.Add(1)
+				}
+				return false
+			}
+			t.Setenv("PICODE_URL", a.URL)
+			s := &server{data: t.TempDir()}
+			s.life, s.end = context.WithCancel(group.With(context.Background(), group.Life{Records: s.recordsDir()}))
+			req := startReq{Kind: "land", Workspace: "w1", Agent: "a1", WorkDir: dir}
+			if tc.batch {
+				member := startReq{Branch: "feature", Workspace: "w1", Agent: "a1", WorkDir: dir, target: "main"}
+				req.members = []startReq{member, member}
+			}
+			run := &Run{ID: "r1", Kind: "land", WorkDir: dir, Workspace: "w1", Agent: "a1", Branch: "feature"}
+			done := make(chan struct{})
+			go func() { defer close(done); s.runCommand(run, req) }()
+			for started := time.Now(); len(entries(out+"/unit")) == 0; time.Sleep(10 * time.Millisecond) {
+				select {
+				case <-done:
+					t.Fatalf("it ended before its check: %+v", run)
+				default:
+				}
+				if time.Since(started) > 20*time.Second {
+					t.Fatal("never: the check runs")
+				}
+			}
+			s.stopRuns()
+			if alive(out + "/unit") {
+				t.Error("the process would end before its check")
+			}
+			<-done
+			if _, err := os.Stat(out + "/landed"); err == nil || merges.Load() != 0 || !run.cut {
+				t.Errorf("landed %v, %d merge requests, %+v", err == nil, merges.Load(), run)
+			}
+		})
+	}
+}
+
+// Whoever asked reads what to do next, and for a land that is not to repeat it.
+func TestWhatAnInterruptedRunSays(t *testing.T) {
+	for kind, want := range map[string]string{
+		"close": "Run r1 was cut short by a restart; start it again.",
+		"check": "Run r1 was cut short by a restart; start it again.",
+		"land":  "Run r1 was cut short by a restart, but the land may have gone on. Look at the main branch first, then land again only if the change is not there.",
+	} {
+		if got := runResult(&Run{ID: "r1", Kind: kind, State: "interrupted"}); !got.IsError || got.Content[0].Text != want {
+			t.Errorf("%s: %+v", kind, got)
+		}
+	}
+}
+
+// What is still there after the wait refuses the run, where it matters only.
+func TestWhatIsLeftHoldsOnlyItsCheckout(t *testing.T) {
+	wait := leftWait
+	leftWait = 50 * time.Millisecond
+	defer func() { leftWait = wait }()
+	dir, other := repo(t), repo(t)
+	tree := t.TempDir() + "/tree"
+	git(t, dir, "worktree", "add", "-q", "-b", "tree", tree)
+	common, _ := filepath.EvalSymlinks(dir + "/.git")
+	check := &leftover{&group.Record{Dir: dir, Leader: group.ID{PID: 77}}, make(chan struct{})}
+	land := &leftover{&group.Record{Dir: common, Land: true, Leader: group.ID{PID: 78}}, make(chan struct{})}
+	for _, tc := range []struct {
+		name string
+		left *leftover
+		kind string
+		dirs []string
+		want string
+	}{
+		{"a check in its checkout", check, "close", []string{dir}, "A check from before a restart may still be running in this checkout (process group 77)"},
+		{"in another worktree", check, "check", []string{tree}, ""},
+		{"in another repository", check, "check", []string{other}, ""},
+		{"a land of that checkout", check, "land", []string{tree, dir}, "A check from before a restart may still"},
+		{"another land of the repository", land, "land", []string{tree}, "A land command from before a restart is still running (process 78)."},
+		{"a close beside a land command", land, "close", []string{dir}, ""},
+	} {
+		s := &server{left: []*leftover{tc.left}}
+		err := s.awaitLeft(tc.kind, tc.dirs...)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.HasPrefix(err.Error(), tc.want)) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+	close(check.gone)
+	if err := (&server{left: []*leftover{check}}).awaitLeft("close", dir); err != nil {
+		t.Error(err)
+	}
+	s := &server{left: []*leftover{land}}
+	s.life, s.end = context.WithCancel(context.Background())
+	s.end()
+	if err := s.awaitLeft("land", dir); err != errStopped {
+		t.Errorf("a stop while it waits: %v", err)
+	}
+}
+
+// The file of a write that was cut is not a run, a run's file is its owner's
+// alone, and a start that cannot serve does not count as a restart.
+func TestRunFiles(t *testing.T) {
+	data := t.TempDir()
+	section := `{"flow":1,"full":"true","checks":{"a":{"run":"sleep 20","when":["change"]}}}`
+	dir := branch(t, section, nil)
+	a := newApp(t, dir, section)
+	p := startProcess(t, a, data)
+	run := p.ask(t, "check", dir, nil)
+	file := filepath.Join(data, "runs", run.ID+".json")
+	saved := func() *Run {
+		t.Helper()
+		b, err := os.ReadFile(file)
+		r, ok := readRun(b)
+		if err != nil || !ok {
+			t.Fatalf("%v: %s", err, b)
+		}
+		return r
+	}
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v %v", info.Mode(), err)
+	}
+	exe, _ := os.Executable()
+	for range resumeTimes + 1 {
+		c := exec.Command(exe, "serve", "--port="+strconv.Itoa(p.info.Port), "--data="+data)
+		c.Env = append(os.Environ(), "FLOW_TEST_AS_CLI=1", "PICODE_URL="+a.URL, "PICODE_EXT_TOKEN=test", "PICODE_CA_FILE=")
+		if out, err := c.CombinedOutput(); err == nil || !strings.Contains(string(out), "address already in use") {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	if r := saved(); r.State != "running" || r.resume == nil || r.resume.Times != 0 {
+		t.Errorf("starts that failed changed the run: %+v %+v", r, r.resume)
+	}
+
+	s := &server{data: t.TempDir(), runs: map[string]*Run{}}
+	now := time.Now().UTC()
+	s.save(&Run{ID: "r1", Kind: "check", State: "done", StartedAt: now})
+	b, _ := json.Marshal(savedRun{&Run{ID: "r1", Kind: "check", State: "running", StartedAt: now}, &resume{}})
+	write(t, s.runDir(), map[string]string{"r1.json.tmp-0a0b0c0d": string(b)})
+	if cut := s.load(); len(cut) != 0 || len(s.runs) != 1 || s.runs["r1"].State != "done" {
+		t.Errorf("%d go on, %+v", len(cut), s.runs["r1"])
 	}
 }
