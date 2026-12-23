@@ -110,18 +110,24 @@ func TestAKilledCommandLeavesTheServiceUp(t *testing.T) {
 			t.Parallel()
 			out := t.TempDir()
 			unit := "devflow-test-" + name + "-" + filepath.Base(filepath.Dir(out)) + ".service"
-			start := exec.Command("systemd-run", "--user", "--quiet", "--collect", "--unit="+unit, "-p", "OOMPolicy=stop", "-p", "KillMode=process",
+			// Not --collect: a service that failed keeps its reason until the end.
+			start := exec.Command("systemd-run", "--user", "--quiet", "--unit="+unit, "-p", "OOMPolicy=stop", "-p", "KillMode=process",
 				"-E", "GROUP_TEST_SERVICE="+out, "-E", "GROUP_TEST_APART="+map[bool]string{true: "1"}[apart], exe)
 			if b, err := start.CombinedOutput(); err != nil {
 				t.Skipf("no service here: %v %s", err, b)
 			}
-			t.Cleanup(func() { exec.Command("systemctl", "--user", "stop", unit).Run() })
+			t.Cleanup(func() {
+				exec.Command("systemctl", "--user", "stop", unit).Run()
+				exec.Command("systemctl", "--user", "reset-failed", unit).Run()
+			})
 			up := func() bool { return exec.Command("systemctl", "--user", "is-active", "--quiet", unit).Run() == nil }
-			eventually(t, "the command starts", func() bool { return len(lines(out+"/started")) > 0 })
 			if !apart {
-				// The service may be stopped before it can say that its command was
-				// killed. By itself it would stay for twice the time this waits.
-				eventually(t, "systemd stops the service", func() bool { return !up() })
+				// systemd may end the service before it can say that its command
+				// was killed, so the reason systemd gives is the proof.
+				eventually(t, "systemd stops the service because its command was killed for memory", func() bool {
+					why, _ := exec.Command("systemctl", "--user", "show", "-p", "Result", "--value", unit).Output()
+					return strings.TrimSpace(string(why)) == "oom-kill" && !up()
+				})
 				return
 			}
 			eventually(t, "the command is killed", func() bool { return len(lines(out+"/killed")) > 0 })
@@ -140,8 +146,8 @@ func service(out string) {
 	if os.Getenv("GROUP_TEST_APART") != "" {
 		ctx = With(ctx, Life{Records: out + "/records"})
 	}
-	err := Run(ctx, exec.Command("/bin/sh", "-c", `echo x > "$0/started"; cg=/sys/fs/cgroup$(sed 's/^0:://' /proc/self/cgroup)
-echo 0 > $cg/memory.swap.max; echo 40M > $cg/memory.max; x=$(head -c 200M /dev/zero | tr "\0" x)`, out))
+	err := Run(ctx, exec.Command("/bin/sh", "-c", `cg=/sys/fs/cgroup$(sed 's/^0:://' /proc/self/cgroup)
+echo 0 > $cg/memory.swap.max; echo 40M > $cg/memory.max; x=$(head -c 200M /dev/zero | tr "\0" x)`))
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.Sys().(syscall.WaitStatus).Signal() == syscall.SIGKILL {
 		os.WriteFile(out+"/killed", []byte("x"), 0o600)
