@@ -25,6 +25,10 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if out := os.Getenv("GROUP_TEST_SERVICE"); out != "" {
+		service(out)
+		os.Exit(0)
+	}
 	Grace = 300 * time.Millisecond
 	os.Exit(m.Run())
 }

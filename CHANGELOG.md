@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.0
+
+- The commands of a Check, a Close or a Land run outside the COGNIX[WS] service, in a group of their own with low CPU priority (Linux with systemd). They no longer compete with the app for the processor, and one that the kernel kills for memory no longer stops the app. No memory setting is added.
+
 ## 0.23.0
 
 - A Check or a Close goes on by itself after COGNIX[WS] restarts, under the same run ID. Checks that passed on committed work are not repeated, and a review already asked for is read instead of asked for again.

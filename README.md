@@ -9,7 +9,7 @@ The engine never calls `go`, `npm` or `pytest` on its own: your project says
 which commands are its checks and which paths make each one run. Everything
 else is the same for every repository.
 
-Status: **0.23.0** — the `flow` engine, the agent side (tools for the eight
+Status: **0.24.0** — the `flow` engine, the agent side (tools for the eight
 agent CLIs, craft skills, the background process), the independent review and the **Dev flow**
 workspace page (Board, Queue, Checks, Activity), with "Set up with an agent" for a
 repository that has no contract yet, and **git protection** per clone
@@ -203,7 +203,7 @@ summary’s size limit. Dedupe records survive a Dev flow restart.
 | API 30 or later and missing, different or repeated marker | 403 before workspace lookup or action |
 | Host identity request fails | 502 before the action |
 
-Dev flow 0.23.0 requires host API 40 or later. The **Check**, **Close**,
+Dev flow 0.24.0 requires host API 40 or later. The **Check**, **Close**,
 **Land** and **Wait** agent tools send a one-use caller proof to the
 background process. The daemon verifies it and returns the agent,
 workspace, checkout, tool and arguments. Wait returns `not found` for
@@ -305,6 +305,16 @@ Starting a new close can use another review attempt.
 
 The Board clears the green close when HEAD moves. Activity keeps the
 history. This setting leaves Land and Merge requirements unchanged.
+
+### Where the commands run
+
+On Linux with a systemd user manager, the commands of a Check, a Close or a
+Land leave the app's service before they start. Each one gets a group of its
+own in `picode_gates.slice`, with CPU weight 20 against the app's 100, as
+agents have. If the kernel kills one for memory, the app stays up. The group
+has no memory setting and no limit. Where there is no such manager, or it
+refuses, the command runs inside the app's service as before. `flow check` and
+`flow close` in a terminal stay with whoever started them.
 
 ### When COGNIX[WS] restarts
 

@@ -97,6 +97,9 @@ func run(ctx context.Context, cmd *exec.Cmd, r *Record) error {
 		r.path = filepath.Join(life.Records, strconv.Itoa(r.Leader.PID)+"-"+strconv.FormatInt(time.Now().UnixNano(), 36)+recorded)
 		err = r.save()
 	}
+	if err == nil && life.Records != "" { // from a terminal it stays with whoever started it
+		apart(ctx, r.Leader.PID)
+	}
 	// Asked once the record is there: a next start then finds the command, or
 	// the command finds that whoever asked is gone.
 	if err == nil && (ctx.Err() != nil || life.Alive != nil && !life.Alive()) {
