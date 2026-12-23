@@ -277,7 +277,8 @@ func TestRunsGoOnAfterARestart(t *testing.T) {
 	// slow records its shell and waits for the file "go".
 	setup := func(t *testing.T, before string) (dir, out, data string, a *app) {
 		out, data = t.TempDir(), t.TempDir()
-		slow := before + fmt.Sprintf(`for p in $(cat %[1]s/slow 2>/dev/null); do kill -0 $p 2>/dev/null && echo $p >> %[1]s/overlap; done; echo $$ >> %[1]s/slow; cat /proc/$$/cgroup >> %[1]s/where 2>/dev/null; while [ -d %[1]s ] && [ ! -e %[1]s/go ]; do sleep 0.02; done && rm -f %[1]s/pid`, out)
+		// "where" comes first: the tests stop the process as soon as they see "slow".
+		slow := before + fmt.Sprintf(`for p in $(cat %[1]s/slow 2>/dev/null); do kill -0 $p 2>/dev/null && echo $p >> %[1]s/overlap; done; cat /proc/$$/cgroup >> %[1]s/where 2>/dev/null; echo $$ >> %[1]s/slow; while [ -d %[1]s ] && [ ! -e %[1]s/go ]; do sleep 0.02; done && rm -f %[1]s/pid`, out)
 		section := fmt.Sprintf(`{"flow":1,"full":"true","checks":{"fast":{"run":%q,"when":["change"]},"slow":{"run":%q,"when":["change"]}},"review":{"provider":"review","on":"close","require":"PASS"}}`, "echo x >> "+out+"/fast", slow)
 		dir = repo(t)
 		write(t, dir, map[string]string{".picode.json": `{"extensions":{"devflow":` + section + `}}`})
