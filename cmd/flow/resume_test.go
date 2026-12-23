@@ -31,6 +31,8 @@ type app struct {
 	verdict string // "" while the review runs
 	asked   []string
 	reads   int
+	fail    int                    // answer 500 to this many reads
+	old     map[string]string      // verdicts of earlier reviews
 	down    func(path string) bool // the app does not answer
 }
 
@@ -72,6 +74,16 @@ func newApp(t *testing.T, dir, section string) *app {
 			a.asked = append(a.asked, body.Revision)
 			w.WriteHeader(201)
 			writeJSON(w, record(body.Revision))
+		case strings.HasPrefix(path, "checks/review/runs/") && a.fail > 0:
+			a.fail--
+			w.WriteHeader(500)
+			writeJSON(w, map[string]string{"error": "database is locked"})
+		case a.old[strings.TrimPrefix(path, "checks/review/runs/")] != "":
+			id := strings.TrimPrefix(path, "checks/review/runs/")
+			n, _ := strconv.Atoi(strings.TrimPrefix(id, "review_"))
+			out := record(a.asked[n-1])
+			out["run"].(map[string]any)["id"], out["run"].(map[string]any)["state"], out["run"].(map[string]any)["verdict"] = id, "done", a.old[id]
+			writeJSON(w, out)
 		case path == "checks/review/runs/review_"+strconv.Itoa(len(a.asked)):
 			a.reads++
 			writeJSON(w, record(a.asked[len(a.asked)-1]))
@@ -109,7 +121,9 @@ func startProcess(t *testing.T, a *app, data string, args ...string) *process {
 }
 
 // end stops the process. The app signals the whole group at once; when the app
-// itself dies, or the computer runs out of memory, the process is hit alone.
+// itself dies, or the computer runs out of memory, the process is hit alone. It
+// waits for the end, however busy the computer is: that the time a stop is
+// given fits the app's 5 seconds is TestAStopFitsTheAppsLimit.
 func (p *process) end(t *testing.T, sig syscall.Signal, alone bool) {
 	t.Helper()
 	pid := -p.Process.Pid
@@ -117,10 +131,18 @@ func (p *process) end(t *testing.T, sig syscall.Signal, alone bool) {
 		pid = p.Process.Pid
 	}
 	syscall.Kill(pid, sig)
-	started := time.Now()
-	p.Wait()
-	if took := time.Since(started); took > 5*time.Second {
-		t.Fatalf("stopping took %s: the app kills it after 5 s", took)
+	ended := make(chan struct{})
+	go func() { p.Wait(); close(ended) }()
+	select {
+	case <-ended:
+	case <-time.After(time.Minute):
+		t.Fatal("the process does not end")
+	}
+}
+
+func TestAStopFitsTheAppsLimit(t *testing.T) {
+	if group.Grace+500*time.Millisecond >= stopWait || stopWait >= 5*time.Second {
+		t.Fatalf("a check has %s and a stop %s, and the app kills after 5 s", group.Grace, stopWait)
 	}
 }
 
@@ -390,6 +412,19 @@ func TestLoadDecidesWhatGoesOn(t *testing.T) {
 				t.Fatalf("the answer shows it: %s", b)
 			}
 		})
+	}
+	// Of a close that ends here, only the review it asked for is kept.
+	for kind, keeps := range map[string]bool{"close": true, "land": false} {
+		s := &server{data: t.TempDir(), runs: map[string]*Run{}}
+		full := ready()
+		full.Person, full.Times, full.Review = true, resumeTimes, &askedReview{ID: "review_1", Head: "h"}
+		s.save(&Run{ID: "r1", Kind: kind, State: "running", StartedAt: now, resume: full})
+		s.load()
+		b, _ := os.ReadFile(filepath.Join(s.runDir(), "r1.json"))
+		stored, _ := readRun(b)
+		if got := stored.reviewed(); (got != nil) != keeps || (stored.resume != nil) != keeps || strings.Contains(string(b), "project") || strings.Contains(string(b), `"times"`) {
+			t.Fatalf("%s: %s", kind, b)
+		}
 	}
 	// A contract that went through a run's file is still the same contract.
 	for _, section := range []json.RawMessage{json.RawMessage(`{ "full": "a && b", "x": "<é>" }`), json.RawMessage(`null`), nil} {

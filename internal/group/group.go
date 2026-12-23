@@ -57,6 +57,7 @@ type Record struct {
 	Dir     string `json:"dir"`            // its checkout; for a land command, the repository
 	Land    bool   `json:"land,omitempty"` // never stopped: it may be changing the main branch
 	Boot    string `json:"boot,omitempty"` // PIDs and start times count from a boot
+	Owner   ID     `json:"owner"`          // the process that runs it
 	Leader  ID     `json:"leader"`
 	Members []ID   `json:"members,omitempty"` // its processes, once it was told to stop
 
@@ -92,7 +93,7 @@ func run(ctx context.Context, cmd *exec.Cmd, r *Record) error {
 		mu.Unlock()
 		return err
 	}
-	r.Leader, r.Boot = identify(cmd.Process.Pid), bootID()
+	r.Owner, r.Leader, r.Boot = Identify(os.Getpid()), Identify(cmd.Process.Pid), bootID()
 	if life.Records != "" {
 		r.path = filepath.Join(life.Records, strconv.Itoa(r.Leader.PID)+"-"+strconv.FormatInt(time.Now().UnixNano(), 36)+recorded)
 		err = r.save()
@@ -216,6 +217,28 @@ func Take(folder string) ([]*Record, error) {
 		}
 	}
 	return out, nil
+}
+
+// Abandoned ends what a process left running when it was killed and could not
+// end it itself. A land command is left to finish. What could not be ended
+// keeps its record, for the next start.
+func Abandoned(folder string, owner ID) {
+	names, _ := filepath.Glob(filepath.Join(folder, "*"+recorded))
+	var left []*Record
+	for _, name := range names {
+		r := &Record{path: strings.TrimSuffix(name, recorded) + taken}
+		b, err := os.ReadFile(name)
+		if err == nil && json.Unmarshal(b, r) == nil && r.Owner == owner && r.Leader.PID > 1 && !r.Land && os.Rename(name, r.path) == nil {
+			left = append(left, r)
+		}
+	}
+	if len(left) == 0 {
+		return
+	}
+	End(left, Grace)
+	for _, r := range left {
+		r.Gone()
+	}
 }
 
 // Gone says whether the command has ended, and forgets it then. A land command

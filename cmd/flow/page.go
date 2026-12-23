@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -340,7 +341,8 @@ func checkState(run *Run) state {
 		return state{Is: "running", Text: map[string]string{"check": "Running checks", "close": "Closing"}[run.Kind]}
 	}
 	var res struct {
-		Checks []checkOut `json:"checks"`
+		Checks  []checkOut `json:"checks"`
+		Waiting []string   `json:"waiting"`
 	}
 	_ = json.Unmarshal(run.Result, &res)
 	n, failed := 0, []string{}
@@ -353,10 +355,14 @@ func checkState(run *Run) state {
 	switch {
 	case n == 0 && run.ExitCode == 0:
 		return state{Is: "none", Text: "Nothing to check"}
+	case n == 0 && run.Kind == "close" && len(res.Waiting) == 0:
+		return state{Is: "none", Text: "No checks ran"}
 	case len(failed) > 0:
 		return state{Is: "failed", Text: "Failed · " + strings.Join(failed, ", ")}
 	case run.ExitCode != 0 && run.Kind == "check":
 		return state{Is: "failed", Text: "Failed"}
+	case len(res.Waiting) > 0:
+		return state{Is: "owed", Text: "Not run · " + strings.Join(res.Waiting, ", "), Title: fmt.Sprintf("Passed %d of %d. The rest run once the review passes.", n, n+len(res.Waiting))}
 	}
 	return state{Is: "passed", Text: "Passed " + strconv.Itoa(n) + " of " + strconv.Itoa(n)}
 }

@@ -3,7 +3,10 @@
 ## 0.24.0
 
 - Close can ask for the review before the slow checks. Mark them with `"after": "review"` in the contract: they run only after a PASS, so a FIX costs none of them. The full gate waits too once a check carries the mark. Update Dev flow before you add the field, because earlier versions refuse it, and trust the changed contract again.
-- A check that fails after the review keeps the PASS for that commit. Close again and only what failed runs, with no new review. A close of any commit that already has its PASS reads it instead of asking again.
+- A check that fails after the review keeps the PASS for that commit. Close again and only what failed runs, with no new review. A close of any commit that already has its PASS from the same builder reads it instead of asking again, unless a newer review of that commit said otherwise. If the PASS cannot be read, Close stops and asks for no other review.
+- After a FIX, the Board names the checks that did not run.
+- When only the process of a Check or a Close is killed, Dev flow ends the check it had started before the run ends. Before, that check went on beside the next one.
+- A contract with a `full` command can no longer name a check `full`: that check never ran.
 - The commands of a Check or a Close run outside the COGNIX[WS] service, in a group of their own with low CPU priority (Linux with systemd). So does the project's land command when Dev flow starts it. They no longer compete with the app for the processor, and one that the kernel kills for memory no longer stops the app. No memory setting is added.
 
 ## 0.23.0

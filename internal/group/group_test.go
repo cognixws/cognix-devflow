@@ -347,7 +347,7 @@ func survivor(t *testing.T, folder, script string) (*Record, *exec.Cmd) {
 	}
 	t.Cleanup(func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); cmd.Wait() })
 	eventually(t, "it starts", func() bool { return len(lines(dir+"/pids")) > 0 })
-	r := &Record{Dir: dir, Leader: identify(cmd.Process.Pid), Boot: bootID(), path: filepath.Join(folder, "r.json")}
+	r := &Record{Dir: dir, Leader: Identify(cmd.Process.Pid), Boot: bootID(), path: filepath.Join(folder, "r.json")}
 	r.save()
 	return r, cmd
 }
@@ -427,6 +427,38 @@ func TestLeftFromAnEarlierProcess(t *testing.T) {
 	}
 }
 
+// A process that was killed alone leaves its command to whoever started it. A
+// command of another process goes on, and so does a land command.
+func TestAbandoned(t *testing.T) {
+	owner := ID{PID: 7, Start: "7"}
+	for name, tc := range map[string]struct {
+		change func(*Record)
+		ends   bool
+	}{
+		"its own":                 {func(*Record) {}, true},
+		"of another process":      {func(r *Record) { r.Owner.PID = 8 }, false},
+		"of a reused PID":         {func(r *Record) { r.Owner.Start = "8" }, false},
+		"from before 0.24.0":      {func(r *Record) { r.Owner = ID{} }, false},
+		"the land command it ran": {func(r *Record) { r.Land = true }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			folder := t.TempDir()
+			r, _ := survivor(t, folder, `echo $$ >> pids; `+forever)
+			r.Owner = owner
+			tc.change(r)
+			r.save()
+			Abandoned(folder, owner)
+			if there := aliveID(lines(r.Dir + "/pids")[0]); there == tc.ends {
+				t.Fatalf("alive: %v", there)
+			}
+			if left := records(t, folder); (len(left) == 0) != tc.ends {
+				t.Fatalf("records: %+v", left)
+			}
+		})
+	}
+}
+
 // Where there is no /proc the same facts come from ps.
 func TestListFromPS(t *testing.T) {
 	cmd := exec.Command("sleep", "30")
@@ -447,7 +479,7 @@ func TestListFromPS(t *testing.T) {
 	if one.PID == 0 || one != every || one.parent != os.Getpid() || one.group != one.PID || len(one.Start) < 15 {
 		t.Fatalf("%+v, %+v", one, every)
 	}
-	if p := find(list()); p.parent != one.parent || p.group != one.group || p.ID != identify(p.PID) {
+	if p := find(list()); p.parent != one.parent || p.group != one.group || p.ID != Identify(p.PID) {
 		t.Fatalf("%+v, ps says %+v", p, one)
 	}
 	cmd.Process.Kill()

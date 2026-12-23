@@ -127,15 +127,20 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 	before := run.waitsFor(provider, out.Base, out.Head, bool(policy.Review.BlockOn))
 	if before == nil {
 		// An earlier close of this same commit can have had its PASS and then
-		// failed in a check. Only the app's record can say so again.
-		if before = s.passed(run, provider, builder, out, bool(policy.Review.BlockOn)); before != nil {
-			start.ID = before.ID
-			record, err := host.ReadCheck(context.Background(), provider, before.ID)
+		// failed in a check, or been cut. The app's record decides. When it can
+		// not be read nobody knows what it says, so nothing is asked for again.
+		last := s.lastReview(run, out.Head)
+		if last != nil && *last == (askedReview{ID: last.ID, Provider: provider, Builder: builder, Base: out.Base, Head: out.Head, BlockP3: bool(policy.Review.BlockOn)}) {
+			start.ID = last.ID
+			record, err := host.ReadCheck(context.Background(), provider, last.ID)
 			if errors.Is(err, hostapi.ErrAway) {
 				return err
 			}
-			if err != nil || !matches(record) || record.State != "done" || record.Verdict != "PASS" {
-				before = nil
+			if err != nil || !matches(record) {
+				return fmt.Errorf("Could not read review %s of this commit, so no new one was asked for. Close again. If it stays so, a new commit gets a new review.", last.ID)
+			}
+			if record.State == "done" && record.Verdict == "PASS" {
+				before = last
 			}
 		}
 	}
@@ -215,22 +220,36 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 	}
 }
 
-// passed is the review that passed this same commit for this same builder in an
-// earlier close. Reading it again costs no attempt.
-func (s *server) passed(run *Run, provider, builder string, now *closeOut, blockP3 bool) (found *askedReview) {
+// lastReview is the newest review that an earlier close of this branch asked
+// for at this commit, whoever asked and whatever it said: an older PASS never
+// answers for a newer FIX.
+func (s *server) lastReview(run *Run, head string) (last *askedReview) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var at time.Time
 	for _, r := range s.runs {
-		var out closeOut
-		if r.Kind != "close" || r.State != "done" || r.Workspace != run.Workspace || r.Branch != run.Branch || r.StartedAt.Before(at) || json.Unmarshal(r.Result, &out) != nil {
+		if r.ID == run.ID || r.Kind != "close" || r.Workspace != run.Workspace || r.Branch != run.Branch || r.StartedAt.Before(at) {
 			continue
 		}
-		if p := out.Review; p != nil && p.Verdict == "PASS" && p.Provider == provider && p.Builder == builder && p.BlockP3 == blockP3 && out.Base == now.Base && out.Head == now.Head && checkID.MatchString(p.ID) {
-			found, at = &askedReview{ID: p.ID, Provider: provider, Builder: builder, Base: out.Base, Head: out.Head, BlockP3: blockP3}, r.StartedAt
+		if a := r.reviewed(); a != nil && a.Head == head && checkID.MatchString(a.ID) {
+			last, at = a, r.StartedAt
 		}
 	}
-	return found
+	return last
+}
+
+// reviewed is the review a close that ended asked for, or read again. One that
+// restarts cut for good has no result, but still knows it.
+func (r *Run) reviewed() *askedReview {
+	var out closeOut
+	switch {
+	case r.State == "interrupted" && r.resume != nil:
+		return r.resume.Review
+	case r.State != "done" || json.Unmarshal(r.Result, &out) != nil || out.Review == nil || out.Review.ID == "":
+		return nil
+	}
+	p := out.Review
+	return &askedReview{ID: p.ID, Provider: p.Provider, Builder: p.Builder, Base: out.Base, Head: out.Head, BlockP3: p.BlockP3}
 }
 
 // afterReview adds to a close the checks that waited for its review; err is how
@@ -249,10 +268,16 @@ func (run *Run) afterReview(out *closeOut, stdout []byte, stderr string, err err
 		return errors.New("Could not read the result of the checks after the review. Close again.")
 	case late.Refused != "" || late.Head != out.Head || late.Base != out.Base:
 		return errors.New("The checkout changed after the review passed. Verify your changes and close again.")
-	case len(late.Checks) == 0:
-		return errors.New("The checks that wait for the review did not run. Close again.")
 	}
-	out.Checks, out.Waiting = append(out.Checks, late.Checks...), nil
+	ran := []string{}
+	for _, c := range late.Checks {
+		ran = append(ran, c.Name)
+	}
+	out.Checks = append(out.Checks, late.Checks...)
+	if !slices.Equal(ran, out.Waiting) {
+		return fmt.Errorf("The checks that ran after the review (%s) are not the ones that waited for it (%s). Check .picode.json and close again.", or(strings.Join(ran, ", "), "none"), strings.Join(out.Waiting, ", "))
+	}
+	out.Waiting = nil
 	return nil
 }
 

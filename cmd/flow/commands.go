@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -245,9 +247,13 @@ func cmdClose(args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("close", flag.ContinueOnError)
 	strict := fs.Bool("strict", false, "owed documents fail the close (used before landing)")
 	asJSON := fs.Bool("json", false, "machine output")
-	reviewed := fs.Bool("after-review", false, "run only the checks that wait for the review (the background process asks for it)")
+	reviewed := fs.Bool("after-review", false, "only for Dev flow's background process: run the checks that waited for the review")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *reviewed && os.Getenv(serverPID) != strconv.Itoa(os.Getppid()) {
+		// Alone it is half a close, and would read as a whole one.
+		return errors.New("--after-review is only for Dev flow's background process, once the review passed. Run flow close.")
 	}
 	ctx, release := commandLife()
 	defer release()

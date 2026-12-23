@@ -398,6 +398,9 @@ func (c *Contract) validate() error {
 		if !namePattern.MatchString(name) {
 			return fmt.Errorf("checks: %q is not a valid name (a-z, 0-9, dashes, at most 40)", name)
 		}
+		if name == "full" && c.Full != "" {
+			return errors.New("checks.full: give this check another name, because \"full\" is the full gate's command")
+		}
 		if !oneLine(ch.Run) {
 			return fmt.Errorf("checks.%s.run must be one non-empty line", name)
 		}

@@ -257,10 +257,14 @@ func (s *server) runChild(cmd *exec.Cmd) (cut bool, err error) {
 	}
 	s.children[cmd.Process] = true
 	s.mu.Unlock()
+	who := group.Identify(cmd.Process.Pid)
 	err = cmd.Wait()
 	s.mu.Lock()
 	delete(s.children, cmd.Process)
 	s.mu.Unlock()
+	// Killed alone, it could not end its check, which would go on beside the
+	// next one in this checkout.
+	group.Abandoned(s.recordsDir(), who)
 	if !wasStopped(err) {
 		return false, err
 	}

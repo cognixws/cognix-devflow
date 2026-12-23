@@ -31,6 +31,13 @@ func TestPhases(t *testing.T) {
 			t.Errorf("%s: first %v, rest %v", tc.name, first, rest)
 		}
 	}
+	// It would never run: the name is the full gate's command.
+	if _, err := Parse([]byte(`{"flow":1,"full":"x","checks":{"full":{"run":"y"}}}`)); err == nil || !strings.Contains(err.Error(), "checks.full: give this check another name") {
+		t.Error(err)
+	}
+	if _, err := Parse([]byte(`{"flow":1,"checks":{"full":{"run":"y"}}}`)); err != nil {
+		t.Error(err)
+	}
 	for _, after := range []string{"tests", "close", "Review"} {
 		if _, err := Parse([]byte(`{"flow":1,"checks":{"go":{"run":"x","after":"` + after + `"}}}`)); err == nil || !strings.Contains(err.Error(), `checks.go.after must be "review" or absent`) {
 			t.Errorf("%s: %v", after, err)

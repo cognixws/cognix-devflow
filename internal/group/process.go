@@ -21,7 +21,8 @@ func list() []process {
 	return fromProc()
 }
 
-func identify(pid int) ID {
+// Identify names a running process.
+func Identify(pid int) ID {
 	if p, _, ok := readStat(strconv.Itoa(pid)); ok {
 		return p.ID
 	}

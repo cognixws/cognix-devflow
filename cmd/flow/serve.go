@@ -193,7 +193,13 @@ func (s *server) load() (cut []*Run) {
 			s.save(r)
 			cut = append(cut, r)
 		case r.State == "running":
-			r.State, r.Position, r.EndedAt, r.resume = "interrupted", 0, &now, nil
+			r.State, r.Position, r.EndedAt = "interrupted", 0, &now
+			if a := r.resume; a != nil && a.Review != nil && r.Kind == "close" {
+				// It can have passed: the next close of the commit reads it.
+				r.resume = &resume{Review: a.Review}
+			} else {
+				r.resume = nil
+			}
 			s.save(r)
 		}
 		s.runs[r.ID] = r

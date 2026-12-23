@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -137,6 +138,88 @@ func TestChecksAfterTheReview(t *testing.T) {
 			t.Fatal(names(got.Checks))
 		}
 	})
+	t.Run("a PASS that cannot be read asks for no other review", func(t *testing.T) {
+		t.Parallel()
+		dir, out, a, p, _ := setup(t, "change")
+		write(t, out, map[string]string{"go": "", "bad": ""})
+		first := closed(t, p, dir, 1)
+		os.Remove(out + "/bad")
+		a.set(func() { a.fail = 1; a.verdict = "FIX"; a.old = map[string]string{"review_1": "PASS"} })
+		if got := closed(t, p, dir, 1); asked(a) != 1 || len(got.Findings) != 1 || !strings.Contains(got.Findings[0].Message, "Could not read review review_1") {
+			t.Fatalf("%+v, %d reviews", got.Findings, asked(a))
+		}
+		if got := closed(t, p, dir, 0); asked(a) != 1 || got.Review.ID != first.Review.ID {
+			t.Fatalf("%+v, %d reviews", got.Review, asked(a))
+		}
+	})
+	t.Run("an older PASS does not answer for a newer FIX", func(t *testing.T) {
+		t.Parallel()
+		dir, out, a, p, _ := setup(t, "change")
+		write(t, out, map[string]string{"go": "", "bad": ""})
+		closed(t, p, dir, 1)
+		os.Remove(out + "/bad")
+		a.set(func() { a.verdict = "FIX" })
+		closed(t, p, dir, 1)
+		a.set(func() { a.old = map[string]string{"review_1": "PASS"} })
+		if got := closed(t, p, dir, 1); got.Review.ID == "review_1" || got.Review.Verdict != "FIX" {
+			t.Fatalf("%+v", got.Review)
+		}
+	})
+	t.Run("restarts that end the close keep its PASS", func(t *testing.T) {
+		t.Parallel()
+		dir, out, a, p, data := setup(t, "change")
+		run := p.ask(t, "close", dir, nil)
+		for i := 1; i <= resumeTimes+1; i++ {
+			eventually(t, "slow starts", func() bool { return count(entries(out+"/ran"), "slow") == i })
+			p.end(t, syscall.SIGTERM, false)
+			p = startProcess(t, a, data)
+		}
+		if run = p.ask(t, "wait", dir, map[string]any{"run": run.ID}); run.State != "interrupted" {
+			t.Fatalf("%+v", run)
+		}
+		p.end(t, syscall.SIGTERM, false) // it is in the run's file, not in memory
+		p = startProcess(t, a, data)
+		write(t, out, map[string]string{"go": ""})
+		if closed(t, p, dir, 0); asked(a) != 1 {
+			t.Fatalf("%d reviews", asked(a))
+		}
+	})
+	t.Run("only the checks that waited count", func(t *testing.T) {
+		t.Parallel()
+		dir, out, a, p, _ := setup(t, "change")
+		write(t, out, map[string]string{"go": ""})
+		a.set(func() { a.verdict = "" })
+		run := p.ask(t, "close", dir, nil)
+		eventually(t, "the review is read", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.reads > 0 })
+		b, _ := os.ReadFile(dir + "/.picode.json")
+		git(t, dir, "update-index", "--assume-unchanged", ".picode.json")
+		write(t, dir, map[string]string{".picode.json": strings.Replace(string(b), `"slow":{`, `"other":{"run":"true","when":["change"],"after":"review"},"slow":{"only":"full",`, 1)})
+		a.set(func() { a.verdict = "PASS" })
+		run = p.ask(t, "wait", dir, map[string]any{"run": run.ID})
+		if run.ExitCode != 1 || !strings.Contains(string(run.Result), "after the review (late, other) are not the ones that waited for it (late, slow)") {
+			t.Fatalf("%+v %s", run, run.Result)
+		}
+	})
+	t.Run("killed alone, its check ends with it", func(t *testing.T) {
+		t.Parallel()
+		dir, out, _, p, data := setup(t, "change")
+		run := p.ask(t, "close", dir, nil)
+		eventually(t, "slow starts", func() bool { return slices.Contains(entries(out+"/ran"), "slow") })
+		left, _ := filepath.Glob(filepath.Join(data, "running", "*.json"))
+		var r struct{ Owner, Leader struct{ PID int } }
+		if len(left) != 1 {
+			t.Fatalf("records %v", left)
+		}
+		b, _ := os.ReadFile(left[0])
+		if json.Unmarshal(b, &r); r.Owner.PID < 2 || r.Leader.PID < 2 {
+			t.Fatalf("%s", b)
+		}
+		syscall.Kill(r.Owner.PID, syscall.SIGKILL)
+		run = p.ask(t, "wait", dir, map[string]any{"run": run.ID})
+		if run.ExitCode == 0 || syscall.Kill(-r.Leader.PID, 0) == nil || len(entriesOf(filepath.Join(data, "running"))) != 0 {
+			t.Fatalf("%+v, records %v", run, entriesOf(filepath.Join(data, "running")))
+		}
+	})
 	for name, change := range map[string]func(t *testing.T, a *app, dir string){
 		"a new commit":     func(t *testing.T, _ *app, dir string) { git(t, dir, "commit", "--allow-empty", "-qm", "next") },
 		"an edited file":   func(t *testing.T, _ *app, dir string) { write(t, dir, map[string]string{"change": "edited"}) },
@@ -175,5 +258,44 @@ func TestChecksAfterTheReview(t *testing.T) {
 				t.Fatalf("records left: %v", left)
 			}
 		})
+	}
+}
+
+func count(all []string, one string) (n int) {
+	for _, s := range all {
+		if s == one {
+			n++
+		}
+	}
+	return n
+}
+
+func TestTheBoardNamesWhatWaits(t *testing.T) {
+	for name, c := range map[string]struct {
+		result string
+		code   int
+		want   state
+	}{
+		"some passed":     {`{"checks":[{"name":"quick","ok":true}],"waiting":["late","slow"]}`, 1, state{Is: "owed", Text: "Not run · late, slow", Title: "Passed 1 of 3. The rest run once the review passes."}},
+		"all wait":        {`{"checks":[],"waiting":["slow"]}`, 1, state{Is: "owed", Text: "Not run · slow", Title: "Passed 0 of 1. The rest run once the review passes."}},
+		"a quick failure": {`{"checks":[{"name":"quick","ok":false}],"waiting":["slow"]}`, 1, state{Is: "failed", Text: "Failed · quick"}},
+		"refused":         {`{"checks":[],"refused":"dirty"}`, 1, state{Is: "none", Text: "No checks ran"}},
+		"all ran":         {`{"checks":[{"name":"quick","ok":true},{"name":"slow","ok":true}]}`, 0, state{Is: "passed", Text: "Passed 2 of 2"}},
+	} {
+		if got := checkState(&Run{Kind: "close", State: "done", ExitCode: c.code, Result: json.RawMessage(c.result)}); got != c.want {
+			t.Errorf("%s: %+v, want %+v", name, got, c.want)
+		}
+	}
+}
+
+// In a terminal the second half of a close would read as a whole one.
+func TestAfterReviewIsNotForATerminal(t *testing.T) {
+	exe, _ := os.Executable()
+	cmd := exec.Command(exe, "close", "--after-review")
+	cmd.Dir = branch(t, `{"flow":1,"checks":{"go":{"run":"false","when":["change"]}}}`, nil)
+	cmd.Env = append(os.Environ(), "FLOW_TEST_AS_CLI=1")
+	b, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(b), "only for Dev flow's background process") {
+		t.Fatalf("%v: %s", err, b)
 	}
 }

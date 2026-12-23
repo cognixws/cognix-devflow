@@ -280,7 +280,9 @@ another extension's Git review, put its ID there.
 Each attempt can use model quota. The person can start Close on the Board
 for a worktree with one builder. The agent's Close tool uses its own
 checkout. After 40 seconds, use **wait** with the returned Dev flow run ID.
-A close of a commit that already has its PASS reads that PASS again. A close
+A close of a commit that already has its PASS reads that PASS again, if the
+builder is the same and no newer review of the commit said otherwise. If
+COGNIX[WS] cannot read it, Close stops and asks for no other review. A close
 of a new commit asks for a new review.
 
 To have the review before the slow checks, mark them with
@@ -352,11 +354,12 @@ so **wait** with that ID still answers.
 | The branch has a new commit | Close checks the new commit and asks for its review. If the review of the earlier commit is still running, COGNIX[WS] refuses that request and Close ends incomplete. Close again when it has ended. |
 | The trusted contract changed | Close stays incomplete. Close again. |
 | A Land, queued or running | It ends as interrupted, and its checks stop. A land command that had started is left to finish, because it may be changing the main branch. Look at the main branch before you land again. A new Land waits for that command to end, for up to 2 minutes. |
-| Cut three times already, or asked for more than 6 hours ago | It ends as interrupted. Start it again. |
+| Cut three times already, or asked for more than 6 hours ago | It ends as interrupted. Start it again. A PASS it already had still counts for that commit. |
 
 A check has 3 seconds to stop by itself. After that it is killed, with the
 processes still linked to it: its children, theirs, and everything in their
-process groups. A process that detached itself from the check, such as a daemon
+process groups. The same happens to it when only the process of its Check or
+Close is killed. A process that detached itself from the check, such as a daemon
 or a tmux server, is not reached, so end it in the check's own command. A check
 that was stopped is not a pass, whatever it answered. If it leaves uncommitted
 files in the checkout, Close says so and ends.
@@ -420,7 +423,7 @@ Add a section to `.picode.json` at the root of your repository:
 | `checks.<name>.only` | `"full"`: runs only with the full gate |
 | `checks.<name>.after` | `"review"`: in a Close that requires a review, runs only once it passed. Without `review` it changes nothing |
 | `checks.<name>.timeoutMin` | Default 45 |
-| `full` | The full gate's command; without it the full gate is every check |
+| `full` | The full gate's command; without it the full gate is every check. With it, no check can be named `full` |
 | `everything` | Paths whose change runs the full gate (lock files, the build file, this contract) |
 | `rules` | `when` + `need` (touching these needs one of those; owed before landing) or `refuse` + `unless` (these may not be committed); `why` is the sentence shown |
 | `generated` | A command whose output files must be committed |
