@@ -212,3 +212,87 @@ test("the dock opens on Board with the tabs and the picker in one row", async ()
   assert.match(html, /<\/div><p class="summary">2 checks · lands on <span class="mono">main<\/span><\/p><select/, "the summary rides the sticky row");
   assert.ok(html.indexOf("In flight") < html.indexOf("is protected here"), "In flight comes before the protection tile");
 });
+
+// The Queue tab's runs: what waits is in order, the person moves it to the
+// front or cancels it, and a cancel asks first.
+const queuePage = async (answers = {}) => {
+  const listeners = {}, posts = [];
+  const root = {
+    innerHTML: "", addEventListener: (event, listener) => { listeners[event] = listener; },
+    setAttribute() {}, classList: { toggle() {} }, querySelector: () => null,
+  };
+  const live = {};
+  const run = (id, more) => ({ id, kind: "close", branch: "feat/" + id, is: "none", text: "", started: new Date().toISOString(), ...more });
+  const queue = {
+    state: "ready", main: "main", bound: true, rows: [], verdicts: [run("old", { is: "none", text: "Cancelled", title: "By you", ended: new Date().toISOString(), seconds: 3 })],
+    running: [run("one", { is: "running", text: "Running", agent: "Leticia", title: "gate: 12 of 40 <b>", actions: ["cancel"] }), run("land", { kind: "land", is: "running", text: "Running" })],
+    waiting: [run("two", { kind: "check", place: 2, text: "2nd in line", agent: "Wanda", actions: ["next", "cancel"] }), run("three", { place: 3, text: "3rd in line", agent: "You", actions: ["next", "cancel"] })],
+    ...answers.queue,
+  };
+  const doors = {
+    process: { request: async (path, opts) => {
+      if (opts?.method === "POST") { posts.push([path, opts.body]); return answers.post ? await answers.post() : { status: 200, body: "{}" }; }
+      return { status: 200, body: JSON.stringify(path.startsWith("/page/queue") ? queue : { state: "ready", inFlight: [] }) };
+    } },
+    context: { current: () => ({ workspace }), onChange() {} },
+  };
+  await runInNewContext(app, {
+    document: { getElementById: (id) => id === "root" ? root : live, addEventListener() {} },
+    window: {}, location: { origin: "https://host.test" }, picode: { use: async (door) => doors[door] },
+    setTimeout() {}, clearTimeout() {},
+  });
+  const settle = () => new Promise(setImmediate);
+  await settle();
+  const click = (sel, dataset) => listeners.click({ target: { closest: (s) => s === sel ? { dataset } : null } });
+  click("[data-tab]", { tab: "queue" });
+  await settle();
+  return { root, live, posts, settle, act: (act, run) => click("[data-act]", { act, run }), key: (key) => listeners.keydown({ key, target: { closest: () => null } }) };
+};
+const part = (html, from, to) => html.slice(html.indexOf(`<h2>${from}</h2>`), html.indexOf(`<h2>${to}</h2>`));
+
+test("the queue lists what runs and what waits, with what can be done to each", async () => {
+  const { root } = await queuePage();
+  const running = part(root.innerHTML, "Running now", "Waiting to run"), waiting = part(root.innerHTML, "Waiting to run", "Land queue");
+  assert.match(running, /Leticia · gate: 12 of 40 &lt;b&gt;/);
+  assert.deepEqual([...running.matchAll(/data-act="([^"]+)" data-run="([^"]+)"/g)].map((m) => m[1] + " " + m[2]), ["r-cancel one"]);
+  assert.deepEqual([...waiting.matchAll(/data-act="([^"]+)" data-run="([^"]+)"/g)].map((m) => m[1] + " " + m[2]), ["r-next two", "r-cancel two", "r-next three", "r-cancel three"]);
+  assert.match(waiting, /aria-label="Next: Check of feat\/two"/);
+  assert.match(waiting, /Runs of other workspaces wait in the same list\./, "the first place is not shown here");
+  assert.doesNotMatch(root.innerHTML.slice(root.innerHTML.indexOf("Recent verdicts")), /data-run/);
+  const alone = await queuePage({ queue: { waiting: [{ id: "x", kind: "close", place: 1, text: "1st in line", actions: ["cancel"] }] } });
+  assert.doesNotMatch(alone.root.innerHTML, /other workspaces|r-next/);
+  const older = await queuePage({ queue: { waiting: undefined } });
+  assert.doesNotMatch(older.root.innerHTML, /Waiting to run/);
+});
+
+test("a cancel asks first, says it is under way and names a refusal", async () => {
+  let answer;
+  const page = await queuePage({ post: () => new Promise((resolve) => { answer = resolve; }) });
+  page.act("r-cancel", "one");
+  assert.match(page.root.innerHTML, /Cancel this close of <span class="mono">feat\/one<\/span>\? Its checks stop and it gives no result\./);
+  assert.match(page.root.innerHTML, />Cancel close<\/button><button type="button" data-act="r-cancel-no">Keep running</);
+  for (const leave of [() => page.act("r-cancel-no"), () => page.key("Escape")]) {
+    page.act("r-cancel", "one");
+    leave();
+    assert.doesNotMatch(page.root.innerHTML, /Cancel this close/);
+  }
+  assert.deepEqual(page.posts, []);
+  page.act("r-cancel", "two");
+  assert.match(page.root.innerHTML, /Cancel this check of <span class="mono">feat\/two<\/span>\? It leaves the list and gives no result\..*Keep waiting/s);
+  page.act("r-cancel-yes", "two");
+  assert.equal(page.posts.length, 1);
+  assert.equal(page.posts[0][0], "/page/runs?workspace=work%2Bspace");
+  assert.equal(JSON.stringify(page.posts[0][1]), '{"run":"two","action":"cancel"}');
+  assert.match(page.root.innerHTML, /aria-busy="true">(?:(?!<\/li>).)*feat\/two(?:(?!<\/li>).)*Cancelling…/s);
+  assert.doesNotMatch(page.root.innerHTML, /data-run="two"/, "no second press");
+  answer({ status: 409, body: JSON.stringify({ error: "This check had already ended." }) });
+  await page.settle(); await page.settle();
+  assert.match(page.root.innerHTML, /role="alert">This check had already ended\./);
+  page.act("r-next", "three");
+  assert.match(page.root.innerHTML, /Moving…/);
+  answer({ status: 200, body: "{}" });
+  await page.settle(); await page.settle();
+  assert.equal(JSON.stringify(page.posts[1][1]), '{"run":"three","action":"next"}');
+  assert.equal(page.live.textContent, "Moved to the front.");
+  assert.doesNotMatch(page.root.innerHTML, /role="alert"|Moving…/);
+});

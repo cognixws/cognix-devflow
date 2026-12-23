@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +35,8 @@ type app struct {
 	fail    int                    // answer 500 to this many reads
 	old     map[string]string      // verdicts of earlier reviews
 	down    func(path string) bool // the app does not answer
+	streams []hostapi.WorkStream   // beside a1's
+	hold    chan struct{}          // a review asked for is not answered before this closes
 }
 
 func (a *app) set(change func()) { a.mu.Lock(); defer a.mu.Unlock(); change() }
@@ -63,7 +66,9 @@ func newApp(t *testing.T, dir, section string) *app {
 		case path == "workspaces":
 			writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: a.dir, ExtensionOn: true}}})
 		case path == "work/streams":
-			writeJSON(w, map[string]any{"streams": []hostapi.WorkStream{{WorkspaceID: "w1", Branch: "feature", AgentID: "a1"}}})
+			writeJSON(w, map[string]any{"streams": append([]hostapi.WorkStream{{WorkspaceID: "w1", Branch: "feature", AgentID: "a1", AgentName: "Leticia"}}, a.streams...)})
+		case path == "me":
+			writeJSON(w, hostapi.Identity{APIVersion: 40})
 		case path == "agents":
 			writeJSON(w, map[string]any{"agents": []hostapi.Agent{{ID: "a1", WorkDir: a.dir}}})
 		case path == "checks":
@@ -72,6 +77,11 @@ func newApp(t *testing.T, dir, section string) *app {
 			var body struct{ Revision string }
 			json.NewDecoder(r.Body).Decode(&body)
 			a.asked = append(a.asked, body.Revision)
+			if hold := a.hold; hold != nil {
+				a.mu.Unlock()
+				<-hold
+				a.mu.Lock()
+			}
 			w.WriteHeader(201)
 			writeJSON(w, record(body.Revision))
 		case strings.HasPrefix(path, "checks/review/runs/") && a.fail > 0:
@@ -106,7 +116,7 @@ func startProcess(t *testing.T, a *app, data string, args ...string) *process {
 	os.Remove(filepath.Join(data, "serve.json"))
 	exe, _ := os.Executable()
 	p := &process{Cmd: exec.Command(exe, append([]string{"serve", "--port=0", "--data=" + data}, args...)...)}
-	p.Env = append(os.Environ(), "FLOW_TEST_AS_CLI=1", "PICODE_URL="+a.URL, "PICODE_EXT_TOKEN=test", "PICODE_GATE_DIR="+data, "PICODE_CA_FILE=")
+	p.Env = append(os.Environ(), "FLOW_TEST_AS_CLI=1", "PICODE_EXT_PROXY_SECRET=page", "PICODE_URL="+a.URL, "PICODE_EXT_TOKEN=test", "PICODE_GATE_DIR="+data, "PICODE_CA_FILE=")
 	p.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
@@ -157,15 +167,35 @@ func eventually(t *testing.T, what string, ok func() bool) {
 
 func (p *process) ask(t *testing.T, kind, dir string, args map[string]any) *Run {
 	t.Helper()
-	path := "/runs"
-	if kind == "wait" {
-		path += "?wait=30"
-	}
-	run, err := call(p.info, "POST", path, startReq{Kind: kind}, issueProof(startReq{Kind: kind, Agent: "a1", Workspace: "w1", WorkDir: dir, RequestID: randHex(8)}, args))
+	run, err := p.askAs("a1", kind, dir, args)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return run
+}
+
+func (p *process) askAs(agent, kind, dir string, args map[string]any) (*Run, error) {
+	path := "/runs"
+	if kind == "wait" {
+		path += "?wait=30"
+	}
+	return call(p.info, "POST", path, startReq{Kind: kind}, issueProof(startReq{Kind: kind, Agent: agent, Workspace: "w1", WorkDir: dir, RequestID: randHex(8)}, args))
+}
+
+// person posts what the person does on the page.
+func (p *process) person(t *testing.T, path string, body map[string]string) (int, string) {
+	t.Helper()
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d%s?workspace=w1", p.info.Port, path), strings.NewReader(string(b)))
+	req.Header.Set("X-PiCode-Proxy-Secret", "page")
+	req.Header.Set("X-PiCode-Person", "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(out)
 }
 
 func entries(path string) []string {
@@ -537,7 +567,7 @@ func TestCloseWaitsForTheApp(t *testing.T) {
 // runs in the process itself, and half of one would be lost.
 func TestNothingStartsWhileStopping(t *testing.T) {
 	for _, kind := range []string{"land", "close"} {
-		s := &server{data: t.TempDir(), sem: make(chan struct{}, 1), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+		s := &server{data: t.TempDir(), places: 1, runs: map[string]*Run{}, done: map[string]chan struct{}{}}
 		s.life, s.end = context.WithCancel(context.Background())
 		run := &Run{ID: "r1", Kind: kind, State: "running", StartedAt: time.Now()}
 		s.runs["r1"] = run
@@ -545,10 +575,10 @@ func TestNothingStartsWhileStopping(t *testing.T) {
 		s.stopRuns()
 		s.execute(run, make(chan struct{}), nil, startReq{Kind: kind}, func(*Run, startReq) { t.Errorf("a %s started", kind) })
 		b, _ := os.ReadFile(filepath.Join(s.runDir(), "r1.json"))
-		if stored, ok := readRun(b); !ok || stored.State != "running" || len(s.sem) != 0 {
+		if stored, ok := readRun(b); !ok || stored.State != "running" || s.taken != 0 {
 			t.Errorf("%s: %s", kind, b)
 		}
-		if cut, err := s.runChild(exec.Command("/bin/false")); !cut || err != nil {
+		if cut, err := s.runChild("", exec.Command("/bin/false")); !cut || err != nil {
 			t.Errorf("a command started: %v %v", cut, err)
 		}
 	}
@@ -563,7 +593,7 @@ func TestRunsKeepTheirPlace(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("#!/bin/sh\nbasename \"$PWD\" >> "+out+"/order\necho '{}'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	s := &server{data: t.TempDir(), exe: exe, sem: make(chan struct{}, 1), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	s := &server{data: t.TempDir(), exe: exe, places: 1, runs: map[string]*Run{}, done: map[string]chan struct{}{}}
 	s.life, s.end = context.WithCancel(context.Background())
 	const n = 12
 	var want []string
@@ -1062,19 +1092,19 @@ func TestWhatIsLeftHoldsOnlyItsCheckout(t *testing.T) {
 		{"a close beside a land command", land, "close", []string{dir}, ""},
 	} {
 		s := &server{left: []*leftover{tc.left}}
-		err := s.awaitLeft(tc.kind, tc.dirs...)
+		err := s.awaitLeft(s.lifetime(), tc.kind, tc.dirs...)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.HasPrefix(err.Error(), tc.want)) {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
 	close(check.gone)
-	if err := (&server{left: []*leftover{check}}).awaitLeft("close", dir); err != nil {
+	if err := (&server{left: []*leftover{check}}).awaitLeft(context.Background(), "close", dir); err != nil {
 		t.Error(err)
 	}
 	s := &server{left: []*leftover{land}}
 	s.life, s.end = context.WithCancel(context.Background())
 	s.end()
-	if err := s.awaitLeft("land", dir); err != errStopped {
+	if err := s.awaitLeft(s.lifetime(), "land", dir); err != errStopped {
 		t.Errorf("a stop while it waits: %v", err)
 	}
 }

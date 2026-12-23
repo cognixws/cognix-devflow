@@ -79,12 +79,14 @@ func cmdToolsExec(stdin io.Reader, stdout io.Writer) error {
 		result := local(func(w io.Writer) error { return cmdStatus(nil, w) }, func(w io.Writer) error { return cmdStatus([]string{"--json"}, w) })
 		if info, err := readServe(req.Context.DataDir); err == nil && req.CallerProof != "" && !result.IsError {
 			if status, err := call(info, "POST", "/runs", startReq{Kind: "status"}, req.CallerProof); err == nil {
-				result = status.QueueInfo.describe(result)
+				result = describeRuns(status.QueueInfo.describe(result), status.Runs)
 			}
 		}
 		return writeTool(stdout, result)
 	case "check", "close", "land", "wait":
 		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: req.Tool, proof: req.CallerProof}))
+	case "cancel", "next":
+		return writeTool(stdout, changeRun(req.Context.DataDir, startReq{Kind: req.Tool, proof: req.CallerProof}))
 	case "debt":
 		args := []string{"--topic=" + str("topic")}
 		if boolean("pay") {
@@ -150,7 +152,10 @@ func readServe(dataDir string) (serveInfo, error) {
 }
 
 func processDown(kind string) toolResult {
-	if kind == "wait" {
+	switch kind {
+	case "cancel", "next":
+		return toolError("The Dev flow's background process is not running here, so no check or close is running or waiting either. One that was goes on when COGNIX[WS] starts it again.")
+	case "wait":
 		return toolError("Restore the Dev flow background process and retry Wait with the same run ID.")
 	}
 	exe, _ := os.Executable()
@@ -222,19 +227,50 @@ func submitRun(dataDir string, request startReq) toolResult {
 	return run.QueueInfo.describe(result)
 }
 
+// changeRun cancels a run or moves it up.
+func changeRun(dataDir string, request startReq) toolResult {
+	info, err := readServe(dataDir)
+	if err != nil {
+		return processDown(request.Kind)
+	}
+	run, err := call(info, "POST", "/runs", request, request.proof)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	text := fmt.Sprintf("Cancelled the %s of %s (run %s). It has no result. Checks that had already passed stay valid for the same content.", run.Kind, or(run.Branch, "a detached HEAD"), run.ID)
+	if run.Kind == "close" {
+		text += " A review it had asked for goes on, and the next close of the same commit reads it."
+	}
+	if request.Kind == "next" {
+		text = strings.TrimSpace(fmt.Sprintf("The %s of %s is now %s in the list (run %s). %s", run.Kind, or(run.Branch, "a detached HEAD"), ordinal(run.Position), run.ID, run.Note))
+	}
+	return toolResult{Content: []toolContent{{Type: "text", Text: text}}, StructuredContent: map[string]any{"run": run.ID, "state": run.State, "position": run.Position}}
+}
+
 // runResult renders a run the way the CLI would print it.
 func runResult(run *Run) toolResult {
 	if run.State == "running" {
 		if run.Kind == "land" && run.Position > 0 {
 			return toolResult{
-				Content:           []toolContent{{Type: "text", Text: fmt.Sprintf("Still running: land is queued at position %d (run %s). Call wait with run %q.", run.Position, run.ID, run.ID)}},
-				StructuredContent: map[string]any{"run": run.ID, "state": run.State, "position": run.Position},
+				Content:           []toolContent{{Type: "text", Text: fmt.Sprintf("Still running: land is queued at position %d (run %s). Call wait with run %q.", run.Position, run.ID, run.ID) + run.Now.line()}},
+				StructuredContent: run.pending(),
+			}
+		}
+		if run.waits() {
+			return toolResult{
+				Content:           []toolContent{{Type: "text", Text: fmt.Sprintf("Waiting: this %s is %s in the list of checks and closes (run %s). Call wait with run %q to keep waiting; do other work meanwhile.", run.Kind, ordinal(run.Position), run.ID, run.ID)}},
+				StructuredContent: run.pending(),
 			}
 		}
 		return toolResult{
-			Content:           []toolContent{{Type: "text", Text: fmt.Sprintf("Still running %s (run %s, started %s ago). Call wait with run %q to keep waiting; do other work meanwhile.", run.Kind, run.ID, time.Since(run.StartedAt).Round(time.Second), run.ID)}},
-			StructuredContent: map[string]any{"run": run.ID, "state": run.State},
+			Content:           []toolContent{{Type: "text", Text: fmt.Sprintf("Still running %s (run %s, asked for %s ago). Call wait with run %q to keep waiting; do other work meanwhile.", run.Kind, run.ID, time.Since(run.StartedAt).Round(time.Second), run.ID) + run.Now.line()}},
+			StructuredContent: run.pending(),
 		}
+	}
+	if run.State == "cancelled" {
+		res := toolError(fmt.Sprintf("Cancelled by %s. This %s (run %s) has no result. Start it again if you still need it.", run.cancelledBy(), run.Kind, run.ID))
+		res.StructuredContent = map[string]any{"run": run.ID, "state": run.State, "cancelledBy": run.cancelledBy()}
+		return res
 	}
 	if run.State == "interrupted" {
 		if run.Kind == "land" {
@@ -278,6 +314,18 @@ func runResult(run *Run) toolResult {
 		m["receiptError"] = run.ReceiptError
 	}
 	return toolResult{Content: []toolContent{{Type: "text", Text: text}}, StructuredContent: m, IsError: run.ExitCode != 0}
+}
+
+// pending is what a tool answers, beside its text, of a run that has not ended.
+func (run *Run) pending() map[string]any {
+	m := map[string]any{"run": run.ID, "state": run.State}
+	if run.Position > 0 {
+		m["position"] = run.Position
+	}
+	if run.Now != nil {
+		m["now"] = run.Now
+	}
+	return m
 }
 
 func toolError(msg string) toolResult {

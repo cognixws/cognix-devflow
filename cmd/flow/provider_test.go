@@ -212,7 +212,7 @@ func TestCloseAnsweredByItself(t *testing.T) {
 	base, head := git(t, dir, "rev-parse", "main"), git(t, dir, "rev-parse", "HEAD")
 	t.Setenv("PICODE_EXT_TOKEN", "test")
 	t.Setenv("PICODE_EXT_PROXY_SECRET", "secret")
-	s := &server{exe: exe, data: t.TempDir(), sem: make(chan struct{}, 1), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	s := &server{exe: exe, data: t.TempDir(), places: 1, runs: map[string]*Run{}, done: map[string]chan struct{}{}}
 	if err := os.MkdirAll(s.runDir(), 0o755); err != nil {
 		t.Fatal(err)
 	}

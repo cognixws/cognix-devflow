@@ -312,7 +312,7 @@ func (s *server) row(t worktree, mainRef string, agents []hostapi.Agent, runs []
 			if run.Kind == "close" && !seenClose {
 				if policy.Provider == "" {
 					row.Close = closeState(run)
-					seenClose = row.Close.Is != "none"
+					seenClose = row.Close.Is != "none" || run.State == "cancelled"
 				} else if run.Workspace == workspace && run.Branch == t.Branch {
 					row.Close = reviewState(run, t, policy, row.Uncommitted != 0)
 					seenClose = true
@@ -337,8 +337,14 @@ func (s *server) row(t worktree, mainRef string, agents []hostapi.Agent, runs []
 }
 
 func checkState(run *Run) state {
+	if run.waits() {
+		return state{Is: "running", Text: "Waiting · " + ordinal(run.Position)}
+	}
 	if run.State == "running" {
 		return state{Is: "running", Text: map[string]string{"check": "Running checks", "close": "Closing"}[run.Kind]}
+	}
+	if run.State == "cancelled" {
+		return cancelledState(run)
 	}
 	var res struct {
 		Checks  []checkOut   `json:"checks"`
@@ -375,7 +381,7 @@ func checkState(run *Run) state {
 // The Board describes this checkout. Activity and Queue keep history.
 func reviewState(run *Run, tree worktree, policy contract.Review, dirty bool) state {
 	current := closeState(run)
-	if run.State == "running" {
+	if run.State == "running" || run.State == "cancelled" {
 		return current
 	}
 	var out closeOut
@@ -392,9 +398,20 @@ func reviewState(run *Run, tree worktree, policy contract.Review, dirty bool) st
 	return current
 }
 
+// cancelledState says who ended the run, and nothing about its change.
+func cancelledState(run *Run) state {
+	return state{Is: "none", Text: "Cancelled", Title: "By " + or(run.CancelledBy, "you")}
+}
+
 func closeState(run *Run) state {
+	if run.waits() {
+		return state{Is: "running", Text: "Waiting · " + ordinal(run.Position)}
+	}
 	if run.State == "running" {
 		return state{Is: "running", Text: "Closing…"}
+	}
+	if run.State == "cancelled" {
+		return cancelledState(run)
 	}
 	var res closeOut
 	if json.Unmarshal(run.Result, &res) != nil {
@@ -696,8 +713,13 @@ func (s *server) pageActivity(w http.ResponseWriter, r *http.Request, ws pageWor
 			row.Seconds = int(r.EndedAt.Sub(r.StartedAt).Seconds())
 		}
 		switch {
+		case r.waits():
+			row.Summary, row.Is = "Waiting · "+ordinal(r.Position), "running"
 		case r.State == "running":
 			row.Summary, row.Is = "Running", "running"
+		case r.State == "cancelled":
+			st := cancelledState(r)
+			row.Summary, row.Is, row.Title = st.Text, st.Is, st.Title
 		case r.State == "interrupted":
 			row.Summary, row.Is = "Cut short by a restart", "owed"
 		case r.Kind == "land":
@@ -711,7 +733,7 @@ func (s *server) pageActivity(w http.ResponseWriter, r *http.Request, ws pageWor
 			row.Summary, row.Is, row.Title = st.Text, st.Is, st.Title
 		default:
 			st := checkState(r)
-			row.Summary, row.Is = st.Text, st.Is
+			row.Summary, row.Is, row.Title = st.Text, st.Is, st.Title
 		}
 		out.Runs = append(out.Runs, row)
 		if len(out.Runs) == 30 {

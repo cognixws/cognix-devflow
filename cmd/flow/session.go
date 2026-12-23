@@ -183,12 +183,15 @@ func (s *session) runChecks(names []string, allowReuse bool, changed []string) [
 				return append(out, checkOut{Result: runner.Result{Name: name, Tail: err.Error()}})
 			}
 		}
+		me, log := runIn(s.ctx), filepath.Join(runDir, name+".log")
+		me.at(name, log)
 		res := runner.Run(s.ctx, runner.Spec{
 			Name: name, Command: cmdline, Dir: s.repo.Root, ObserveCheckout: s.observeCheckout,
-			LogPath: filepath.Join(runDir, name+".log"),
+			LogPath: log,
 			JUnit:   ch.JUnit, Timeout: time.Duration(ch.Limit()) * minute, Quarantine: quar,
-			Env: []string{"FLOW_BASE=" + s.base, "FLOW_HEAD=" + s.head, "FLOW_CHANGED_FILE=" + filepath.Join(runDir, "changed.txt")},
+			Env: append([]string{"FLOW_BASE=" + s.base, "FLOW_HEAD=" + s.head, "FLOW_CHANGED_FILE=" + filepath.Join(runDir, "changed.txt")}, me.env()...),
 		})
+		me.at("", "")
 		s.observeCheckout()
 		if s.ctx.Err() != nil {
 			// The store is shared by every worktree: a check that was stopped

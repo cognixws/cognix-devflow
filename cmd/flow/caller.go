@@ -30,7 +30,7 @@ func verifiedStart(ctx context.Context, kind, proof string) (startReq, error) {
 	if json.Unmarshal(c.Arguments, &args) != nil || args == nil {
 		return startReq{}, refused
 	}
-	if kind == "wait" {
+	if kind == "wait" || kind == "cancel" || kind == "next" {
 		id, ok := args["run"].(string)
 		if !ok || len(args) != 1 || id == "" || utf8.RuneCountInString(id) > 64 {
 			return startReq{}, refused

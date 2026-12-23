@@ -31,7 +31,7 @@
         "tools": [
           {
             "id": "status",
-            "description": "Where your checkout stands: branch, ahead/behind main, uncommitted files, the checks this change needs, what is still owed, the next step and other reviewed branches ready to batch. Call it first, and whenever you are unsure what to do next.",
+            "description": "Where your checkout stands: branch, ahead/behind main, uncommitted files, the checks this change needs, what is still owed, the next step, the checks and closes that you can cancel or move, and other reviewed branches ready to batch. Call it first, and whenever you are unsure what to do next.",
             "inputSchema": {
               "type": "object",
               "properties": {},
@@ -95,7 +95,7 @@
           },
           {
             "id": "wait",
-            "description": "Keep waiting for your own check, close or land in this workspace using its run id.",
+            "description": "Keep waiting for your own check, close or land in this workspace using its run id. While it runs, the answer has the last line of the log.",
             "inputSchema": {
               "type": "object",
               "properties": {
@@ -103,6 +103,44 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 64
+                }
+              },
+              "required": [
+                "run"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "id": "cancel",
+            "description": "Cancel a check or close that you, or an agent you created, asked for. It leaves the list or stops, gives no result and is not a pass. Checks that had already passed stay valid. A review it had asked for goes on, and the next close of the same commit reads it. It does not cancel lands.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "run": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "description": "The run id, from check, close or status."
+                }
+              },
+              "required": [
+                "run"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "id": "next",
+            "description": "Move a waiting check or close, yours or of an agent you created, up in the list. It passes only your own runs and those of agents you created. The person can move any run to the front. It never stops a run that has started.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "run": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "description": "The run id, from check, close or status."
                 }
               },
               "required": [

@@ -147,7 +147,7 @@ func TestQueuePageThroughTheRelay(t *testing.T) {
 	t.Setenv("PICODE_EXT_TOKEN", "tok")
 	t.Setenv("PICODE_EXT_PROXY_SECRET", "sec")
 	exe, _ := os.Executable()
-	s := &server{data: t.TempDir(), exe: exe, sem: make(chan struct{}, 2), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	s := &server{data: t.TempDir(), exe: exe, places: 2, runs: map[string]*Run{}, done: map[string]chan struct{}{}}
 	call := func(h func(http.ResponseWriter, *http.Request, pageWorkspace), method, body string) (int, map[string]any) {
 		req := httptest.NewRequest(method, "/page/x?workspace=w1", bytes.NewBufferString(body))
 		req.Header.Set("X-PiCode-Proxy-Secret", "sec")
@@ -250,7 +250,7 @@ func TestQueueFromMerge(t *testing.T) {
 	t.Setenv("PICODE_URL", host.URL)
 	t.Setenv("PICODE_EXT_TOKEN", "tok")
 	t.Setenv("PICODE_EXT_PROXY_SECRET", "sec")
-	s := &server{data: t.TempDir(), sem: make(chan struct{}, 1), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	s := &server{data: t.TempDir(), places: 1, runs: map[string]*Run{}, done: map[string]chan struct{}{}}
 	req := httptest.NewRequest("GET", "/page/queue?workspace=w1", nil)
 	req.Header.Set("X-PiCode-Proxy-Secret", "sec")
 	rec := httptest.NewRecorder()

@@ -136,7 +136,7 @@ func cmdCheck(args []string, w io.Writer) error {
 		plan, why = scope.Full(s.c), []string{"asked for the full gate"}
 	}
 	changed := append(append([]string{}, s.changed...), s.dirty...)
-	ctx, release := commandLife()
+	ctx, release := commandLife("check")
 	defer release()
 	s.ctx = ctx
 	res := s.runChecks(plan, !*fresh, changed)
@@ -256,7 +256,7 @@ func cmdClose(args []string, w io.Writer) error {
 		// always would.
 		return errors.New("--after-review is only for Dev flow's background process, once the review passed. Run flow close.")
 	}
-	ctx, release := commandLife()
+	ctx, release := commandLife("close")
 	defer release()
 	s, err := openSession(false)
 	if err != nil {

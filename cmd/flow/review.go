@@ -63,8 +63,9 @@ func (s *server) checkReview(run *Run, req startReq, project hostapi.Project, re
 			err = s.awaitReview(run, req, project, policy, &out, rest)
 		}
 	}
-	if run.cut {
-		return // stopped after the review: the next start reads it again
+	if run.cut || s.during(run.ID).Err() != nil {
+		run.cut = true
+		return // stopped or cancelled: the next start, or the next close, reads the review again
 	}
 	out.Refused = ""
 	out.OK = err == nil
@@ -131,7 +132,7 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 		// An earlier close of this same commit can have had its PASS and then
 		// failed in a check, or been cut. The app's record decides. When it can
 		// not be read nobody knows what it says, so nothing is asked for again.
-		last := s.lastReview(run, out.Head)
+		last, unread := s.lastReview(run, out.Head)
 		if last != nil && *last == (askedReview{ID: last.ID, Provider: provider, Builder: builder, Base: out.Base, Head: out.Head, BlockP3: bool(policy.Review.BlockOn)}) {
 			start.ID = last.ID
 			record, err := host.ReadCheck(context.Background(), provider, last.ID)
@@ -141,7 +142,8 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 			if err != nil || !matches(record) {
 				return fmt.Errorf("Could not read review %s of this commit, so no new one was asked for. Close again. If it stays so, a new commit gets a new review.", last.ID)
 			}
-			if record.State == "done" && record.Verdict == "PASS" {
+			// A running one is this commit's too: the app would refuse another.
+			if record.State == "running" || record.State == "done" && (record.Verdict == "PASS" || unread) {
 				before = last
 			}
 		}
@@ -169,7 +171,7 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 	out.Review.ID, out.Review.Builder = start.ID, builder
 	out.Review.BlockP3 = bool(policy.Review.BlockOn)
 	// Always read the record, even when the start response included a verdict.
-	ctx, cancel := context.WithTimeout(context.Background(), 21*time.Minute)
+	ctx, cancel := context.WithTimeout(s.during(run.ID), 21*time.Minute)
 	defer cancel()
 	for {
 		record, err := host.ReadCheck(ctx, provider, start.ID)
@@ -225,7 +227,7 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 // lastReview is the newest review that an earlier close of this branch asked
 // for at this commit, whoever asked and whatever it said: an older PASS never
 // answers for a newer FIX.
-func (s *server) lastReview(run *Run, head string) (last *askedReview) {
+func (s *server) lastReview(run *Run, head string) (last *askedReview, unread bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var at time.Time
@@ -234,10 +236,10 @@ func (s *server) lastReview(run *Run, head string) (last *askedReview) {
 			continue
 		}
 		if a := r.reviewed(); a != nil && a.Head == head && checkID.MatchString(a.ID) {
-			last, at = a, r.StartedAt
+			last, at, unread = a, r.StartedAt, r.State != "done"
 		}
 	}
-	return last
+	return last, unread
 }
 
 // reviewed is the review a close that ended asked for, or read again. One that
@@ -245,7 +247,7 @@ func (s *server) lastReview(run *Run, head string) (last *askedReview) {
 func (r *Run) reviewed() *askedReview {
 	var out closeOut
 	switch {
-	case r.State == "interrupted" && r.resume != nil:
+	case (r.State == "interrupted" || r.State == "cancelled") && r.resume != nil:
 		return r.resume.Review
 	case r.State != "done" || json.Unmarshal(r.Result, &out) != nil || out.Review == nil || out.Review.ID == "":
 		return nil

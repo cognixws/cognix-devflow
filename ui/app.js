@@ -25,7 +25,7 @@
   let tab = "board", data = {}, error = "", loading = true, timer = 0;
   let menuFor = "", confirmFor = "", note = "";
 
-  const busy = new Map(); // ticket -> "Moving…" | "Stopping…"
+  const busy = new Map(); // ticket or run -> "Moving…" | "Stopping…" | "Cancelling…"
 
   const SETUP_TASK = "Set up the Dev flow for this repository: follow the dev-flow-setup guide (the Dev flow guide tool, topic dev-flow-setup, or the skill of that name). Bind it only to commands the project already runs, add the Dev flow block to AGENTS.md, commit on a branch of your own, and stop: the person reviews the checks before anything runs.";
 
@@ -182,16 +182,22 @@
   // ---- queue ---------------------------------------------------------------
   const KIND = { check: "Check", close: "Close", land: "Land", merge: "Merge" };
   function runRow(v, done) {
-    return `<li class="run">
+    const b = busy.get(v.id), name = `${KIND[v.kind] || v.kind} of ${v.branch || "a detached HEAD"}`, acts = v.actions || [];
+    const next = acts.includes("next") ? `<button type="button" class="small" data-act="r-next" data-run="${esc(v.id)}" aria-label="Next: ${esc(name)}" title="Move to the front">Next</button>` : "";
+    const cancel = acts.includes("cancel") ? `<button type="button" class="danger" data-act="r-cancel" data-run="${esc(v.id)}" aria-label="Cancel: ${esc(name)}">Cancel…</button>` : "";
+    const sub = [v.agent, (v.title || "").split("\n")[0]].filter(Boolean).join(" · ");
+    return `<li class="run${done ? "" : " open"}" aria-busy="${b ? "true" : "false"}">
         <span class="kind">${esc(KIND[v.kind] || v.kind)}</span>
-        <span class="main-col"><span class="mono branch">${esc(v.branch || "—")}</span>${v.title ? `<span class="muted sub" title="${esc(v.title)}">${esc(v.title.split("\n")[0])}</span>` : ""}</span>
+        <span class="main-col"><span class="mono branch">${esc(v.branch || "—")}</span>${sub ? `<span class="muted sub" title="${esc([v.agent, v.title].filter(Boolean).join(" · "))}">${esc(sub)}</span>` : ""}</span>
         ${chip(v.is, done && v.seconds ? v.text + " · " + dur(v.seconds) : v.text)}
         <span class="muted when">${esc(agoIso(done ? v.ended || v.started : v.started))}</span>
-      </li>`;
+        ${done ? "" : `<span class="run-acts">${b ? `<span class="muted busy">${esc(b)}</span>` : next + cancel}</span>`}
+      </li>${!done && confirmFor === v.id && !b ? `<li class="confirm"><span>Cancel this ${esc((KIND[v.kind] || v.kind).toLowerCase())} of <span class="mono">${esc(v.branch || "a detached HEAD")}</span>? ${v.place ? "It leaves the list and gives no result." : "Its checks stop and it gives no result."}</span><span class="confirm-acts"><button type="button" class="danger-fill" data-act="r-cancel-yes" data-run="${esc(v.id)}">Cancel ${esc((KIND[v.kind] || v.kind).toLowerCase())}</button><button type="button" data-act="r-cancel-no">${v.place ? "Keep waiting" : "Keep running"}</button></span></li>` : ""}`;
   }
   function queue(d) {
     const red = d.red ? `<div class="tile warn" role="status"><span>${esc(d.red)}</span></div>` : "";
-    const running = d.running.length ? `<h2>Running now</h2><ul class="list runs">${d.running.map((v) => runRow(v, false)).join("")}</ul>` : "";
+    const group = (title, rows) => (rows || []).length ? `<h2>${title}</h2><ul class="list runs">${rows.map((v) => runRow(v, false)).join("")}</ul>` : "";
+    const running = group("Running now", d.running) + group("Waiting to run", d.waiting) + ((d.waiting || []).some((v, i) => v.place !== i + 1) ? '<p class="muted foot">Runs of other workspaces wait in the same list.</p>' : "");
     const MOVE = { earlier: "Move earlier", later: "Move later", first: "First" };
     let rows;
     if (!d.bound) rows = `<div class="tile"><span>This project's contract does not say how to read its queue, so only the Dev flow's own lands show here.</span>${ws ? '<button type="button" data-act="review">Open settings</button>' : ""}</div>`;
@@ -329,7 +335,21 @@
         .catch((e) => { note = e.message; })
         .finally(() => { busy.delete(ticket); load(); });
     };
+    const changeRun = (run, action) => {
+      note = "";
+      busy.set(run, action === "cancel" ? "Cancelling…" : "Moving…");
+      confirmFor = "";
+      render();
+      request("/page/runs?workspace=" + encodeURIComponent(w.id), { run, action })
+        .then(() => { live.textContent = action === "cancel" ? "Cancelled." : "Moved to the front."; })
+        .catch((e) => { note = e.message; })
+        .finally(() => { busy.delete(run); load(); });
+    };
     switch (a.dataset.act) {
+      case "r-next": changeRun(a.dataset.run, "next"); return;
+      case "r-cancel": confirmFor = a.dataset.run; render(); root.querySelector('[data-act="r-cancel-no"]')?.focus(); return;
+      case "r-cancel-no": confirmFor = ""; render(); return;
+      case "r-cancel-yes": changeRun(a.dataset.run, "cancel"); return;
       case "menu": menuFor = menuFor === a.dataset.branch ? "" : a.dataset.branch; render(); root.querySelector('.menu [role=menuitem]')?.focus(); return;
       case "m-check": run("check"); return;
       case "m-close": run("close"); return;

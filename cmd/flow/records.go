@@ -138,6 +138,9 @@ func cmdLandWithTrust(ctx context.Context, dir, workspace, agent, runID string, 
 	if err != nil {
 		return err
 	}
+	if runIn(ctx).Kind == "" {
+		ctx = runInfo{ID: runID, Kind: "land"}.in(ctx) // from a terminal
+	}
 	s.ctx = ctx
 	out := landOut{Branch: s.branch}
 	switch {

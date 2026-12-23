@@ -2,6 +2,12 @@
 
 ## 0.25.0
 
+- Cancel a check or a close, waiting or running: with **Cancel** in the Queue tab, or with the new `cancel` tool. An agent can cancel its own and those of agents it created. The run gives no result and is not a pass, its processes end, and the next one starts when they are gone. Checks that had already passed stay valid, and the next close of the same commit reads a review it had asked for.
+- Move a waiting check or close up: with **Next** in the Queue tab, or with the new `next` tool. The person moves it to the front. An agent passes only its own runs and those of agents it created.
+- The Queue tab lists the checks and closes that wait, in order. `check`, `close`, `wait` and the Board say which place one has. The order stays through a restart.
+- Lands no longer share the two places of checks and closes. A land starts when the one before it in the same repository has ended, whatever else runs.
+- While a check runs, `wait` and `status` show which one it is and the last line of its log. `status` lists the runs you can cancel or move.
+- A check's command finds `FLOW_RUN` and `FLOW_KIND` in its environment.
 - A contract can give its full gate more time: `"fullTimeoutMin": 240` beside `full`, from 1 to 240 minutes. Without it the limit stays 45. Update Dev flow before you add the field, because earlier versions refuse it. The question that asks you to trust the contract names the new limit.
 - A Check or a Close that somebody or the kernel killed now says so, with the signal, instead of ending without a reason. So does the log of a check that was killed.
 - On the Board, a Close whose last checks were cut short after the review passed says to close again. It said that the checks were waiting for the review.

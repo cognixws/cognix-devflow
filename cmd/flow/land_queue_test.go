@@ -436,7 +436,7 @@ func TestLandPanicAndSlowReceiptReleaseQueue(t *testing.T) {
 	first := &Run{ID: "first", Kind: "land", Branch: "first", State: "running", Agent: "caller", Position: 1}
 	second := &Run{ID: "second", Kind: "land", Branch: "second", State: "running", Agent: "next", Position: 2}
 	firstDone, secondDone := make(chan struct{}), make(chan struct{})
-	s := &server{data: t.TempDir(), sem: make(chan struct{}, 1),
+	s := &server{data: t.TempDir(), places: 1,
 		runs:  map[string]*Run{"first": first, "second": second},
 		done:  map[string]chan struct{}{"first": firstDone, "second": secondDone},
 		lands: map[string][]*Run{"repo": {first, second}},
@@ -451,7 +451,7 @@ func TestLandPanicAndSlowReceiptReleaseQueue(t *testing.T) {
 	awaitLand(t, secondReceipt)
 	s.mu.Lock()
 	recovered := first.ExitCode == 1 && strings.Contains(first.Stderr, "crashing land") &&
-		second.ExitCode == 0 && second.Position == 0 && len(s.lands) == 0 && len(s.done) == 0 && len(s.sem) == 0
+		second.ExitCode == 0 && second.Position == 0 && len(s.lands) == 0 && len(s.done) == 0 && s.taken == 0
 	s.mu.Unlock()
 	if !recovered {
 		t.Fatal("queue did not recover after the panic")
@@ -483,7 +483,7 @@ func awaitLand(t *testing.T, done <-chan struct{}) {
 
 func TestLandStartErrorAndRestart(t *testing.T) {
 	t.Setenv("PICODE_URL", "")
-	s := &server{data: t.TempDir(), exe: "/bin/true", sem: make(chan struct{}, 1), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	s := &server{data: t.TempDir(), exe: "/bin/true", places: 1, runs: map[string]*Run{}, done: map[string]chan struct{}{}}
 	dir := filepath.Join(t.TempDir(), "removed")
 	snapshot := s.startRun(startReq{WorkDir: dir, Kind: "land", repository: "repo"})
 	w := httptest.NewRecorder()
@@ -552,7 +552,7 @@ func TestLandOwnershipEdges(t *testing.T) {
 	}
 	firstDone, done := make(chan struct{}), make(chan struct{})
 	run := &Run{ID: "queued", Kind: "land", Branch: "feat/topic", WorkDir: wt, Workspace: "w1", Owner: owner, Position: 2}
-	s := &server{data: t.TempDir(), exe: "/bin/true", sem: make(chan struct{}, 1),
+	s := &server{data: t.TempDir(), exe: "/bin/true", places: 1,
 		done: map[string]chan struct{}{run.ID: done}, lands: map[string][]*Run{"repo": {run}}}
 	go s.execute(run, done, firstDone, startReq{repository: "repo", Branch: run.Branch, person: true}, s.runCommand)
 	archived.Store(true)
@@ -668,7 +668,7 @@ echo "$1"
 	t.Setenv("PICODE_URL", host.URL)
 	t.Setenv("PICODE_EXT_TOKEN", "test")
 	t.Setenv("PICODE_EXT_PROXY_SECRET", "test-relay")
-	s := &server{data: tmp, token: "token", sem: make(chan struct{}, 2), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	s := &server{data: tmp, token: "token", places: 2, runs: map[string]*Run{}, done: map[string]chan struct{}{}}
 	post := func(workspace, path string) (*Run, error) {
 		body, _ := json.Marshal(startReq{Kind: "land", WorkDir: path, Workspace: workspace})
 		req := httptest.NewRequest("POST", "/runs", bytes.NewReader(body))

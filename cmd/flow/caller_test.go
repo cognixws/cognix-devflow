@@ -60,7 +60,7 @@ func TestCloseCallerProof(t *testing.T) {
 	}))
 	defer host.Close()
 	t.Setenv("PICODE_URL", host.URL)
-	s := &server{data: t.TempDir(), exe: "/bin/true", sem: make(chan struct{}, 1), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	s := &server{data: t.TempDir(), exe: "/bin/true", places: 1, runs: map[string]*Run{}, done: map[string]chan struct{}{}}
 	if err := os.MkdirAll(s.runDir(), 0700); err != nil {
 		t.Fatal(err)
 	}

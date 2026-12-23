@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -86,30 +87,25 @@ func (r *Run) resumable(now time.Time) bool {
 		r.resume.Times < resumeTimes && now.Sub(r.StartedAt) < resumeAge
 }
 
-// goOn continues runs a restart cut, oldest first: each one queues for a
-// slot after the one before it has its own, and new ones after the last.
+// goOn continues the runs a restart cut: first what ran, then what waited, in
+// the order of the list. New ones come after them.
 func (s *server) goOn(runs []*Run) {
-	sort.Slice(runs, func(i, j int) bool { return runs[i].StartedAt.Before(runs[j].StartedAt) })
-	var before chan struct{}
+	slices.SortFunc(runs, func(a, b *Run) int {
+		return cmp.Or(a.Position-b.Position, a.StartedAt.Compare(b.StartedAt))
+	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, run := range runs {
-		done, admitted := make(chan struct{}), make(chan struct{})
-		s.mu.Lock()
+		done := make(chan struct{})
 		s.done[run.ID] = done
-		s.mu.Unlock()
 		req := startReq{Kind: run.Kind, WorkDir: run.WorkDir, Args: run.Args, Agent: run.Agent, Workspace: run.Workspace, person: run.person, admitted: run.resume.Project}
 		if !run.person && run.Agent != "" {
 			// The app verified this caller when the run was asked for.
 			req.RequestID = run.ID
 		}
-		go s.execute(run, done, before, req, func(r *Run, q startReq) {
-			close(admitted)
-			s.runCommand(r, q)
-		})
-		before = admitted
+		go s.execute(run, done, s.queue(run).turn, req, s.runCommand)
 	}
-	s.mu.Lock()
-	s.resumed = before
-	s.mu.Unlock()
+	s.callNext()
 }
 
 // asked keeps the review a close now waits for, so that a restart reads it.
@@ -133,6 +129,13 @@ func (r *Run) waitsFor(provider, base, head string, blockP3 bool) *askedReview {
 	return nil
 }
 
+func (s *server) isCancelled(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.active[id]
+	return a != nil && a.cancelled
+}
+
 func (s *server) isStopping() bool { return s.life != nil && s.life.Err() != nil }
 
 // lifetime ends when this process is told to stop.
@@ -147,6 +150,19 @@ func (s *server) recordsDir() string { return filepath.Join(s.data, "running") }
 
 func (s *server) generatingPath(id string) string {
 	return filepath.Join(s.runDir(), id+".generating")
+}
+
+// adoptGenerated gives a close the mark that a cancelled one of its checkout
+// left while it wrote the generated files. It can then write them again, as a
+// close that a restart cut does.
+func (s *server) adoptGenerated(run *Run) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, old := range s.runs {
+		if old.State == "cancelled" && old.WorkDir == run.WorkDir {
+			_ = os.Rename(s.generatingPath(old.ID), s.generatingPath(run.ID))
+		}
+	}
 }
 
 // leftover is a command that an earlier process started and did not see end.
@@ -185,7 +201,7 @@ func (s *server) settle() {
 // awaitLeft holds a run until nothing an earlier process started can run
 // beside it: a check in the same checkout or, for a land, another land in the
 // same repository.
-func (s *server) awaitLeft(kind string, dirs ...string) error {
+func (s *server) awaitLeft(ctx context.Context, kind string, dirs ...string) error {
 	if len(s.left) == 0 {
 		return nil
 	}
@@ -207,7 +223,7 @@ func (s *server) awaitLeft(kind string, dirs ...string) error {
 		}
 		select {
 		case <-l.gone:
-		case <-s.lifetime().Done():
+		case <-ctx.Done():
 			return errStopped
 		case <-limit:
 			if l.Land {
@@ -239,12 +255,13 @@ func (s *server) stopRuns() {
 	}
 }
 
-// runChild runs a check or close command. cut says it was stopped with this
-// process, so it has no result.
-func (s *server) runChild(cmd *exec.Cmd) (cut bool, err error) {
+// runChild runs a check or close command of a run. cut says it was stopped with
+// this process, or cancelled, so it has no result.
+func (s *server) runChild(id string, cmd *exec.Cmd) (cut bool, err error) {
+	over := s.during(id) // the run
 	cmd.Env = append(cmd.Env, serverPID+"="+strconv.Itoa(os.Getpid()), recordsDir+"="+s.recordsDir())
 	s.mu.Lock()
-	if s.isStopping() {
+	if over.Err() != nil {
 		s.mu.Unlock()
 		return true, nil
 	}
@@ -253,9 +270,9 @@ func (s *server) runChild(cmd *exec.Cmd) (cut bool, err error) {
 		return false, err
 	}
 	if s.children == nil {
-		s.children = map[*os.Process]bool{}
+		s.children = map[*os.Process]string{}
 	}
-	s.children[cmd.Process] = true
+	s.children[cmd.Process] = id
 	s.mu.Unlock()
 	who := group.Identify(cmd.Process.Pid)
 	err = cmd.Wait()
@@ -265,13 +282,16 @@ func (s *server) runChild(cmd *exec.Cmd) (cut bool, err error) {
 	// Killed alone, it could not end its check, which would go on beside the
 	// next one in this checkout.
 	group.Abandoned(s.recordsDir(), who)
+	if s.isCancelled(id) {
+		return true, nil
+	}
 	if !wasStopped(err) {
 		return false, err
 	}
 	// The app signals the whole process group: the child can end before this
 	// process sees its own signal.
 	select {
-	case <-s.lifetime().Done():
+	case <-over.Done():
 		return true, nil
 	case <-time.After(2 * time.Second):
 		if info, err := readServe(s.data); err == nil && info.PID != os.Getpid() {
@@ -294,12 +314,14 @@ func wasStopped(err error) bool {
 // commandLife is the life of a check or close command. It ends when the command
 // is told to stop, when the server that started it is gone, or when a next
 // start took over one of its commands.
-func commandLife() (context.Context, func()) {
+func commandLife(kind string) (context.Context, func()) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	server, err := strconv.Atoi(os.Getenv(serverPID))
 	if err != nil {
-		return ctx, stop
+		// A flow command inside a check is a run of nobody's.
+		return runInfo{Kind: kind}.in(ctx), stop
 	}
+	ctx = runInfo{ID: os.Getenv(runID), Kind: kind, now: os.Getenv(nowFile)}.in(ctx)
 	alive := watchParent(ctx, stop, server)
 	return group.With(ctx, group.Life{Records: os.Getenv(recordsDir), Alive: alive, End: stop}), stop
 }

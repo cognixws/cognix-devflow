@@ -24,11 +24,13 @@ each answer ends with the next step:
 
 | Tool | Does |
 |---|---|
-| `status` | Branch, ahead/behind, uncommitted files, the checks this change needs, what is owed, the next step and other branches ready to batch |
+| `status` | Branch, ahead/behind, uncommitted files, the checks this change needs, what is owed, the next step, the checks and closes you can cancel or move, and other branches ready to batch |
 | `check` | The checks this change needs, or `full=true`; waits up to 40 s, else returns a run id |
 | `close` | Checks (reusing passes), the project's rules, what is owed and any required review. Use `strict=true` before landing. |
 | `land` | Land your checkout, or pass `branch` to land a branch when you created every active agent on it. Pass `branches` to submit a group to a batch queue. The trusted target selects checks for each branch. |
-| `wait` | Keep waiting for your own run in this workspace |
+| `wait` | Keep waiting for your own run in this workspace. While it runs, the answer has the check it is at and the last line of that check's log |
+| `cancel` | End a check or close, yours or of an agent you created. See [The order of checks and closes](#the-order-of-checks-and-closes) |
+| `next` | Move a waiting check or close, yours or of an agent you created, up in the list |
 | `debt` | Add a debt to a topic file, or mark one paid |
 | `adr` | Seed a decision record with the next free number |
 | `guide` | A craft guide's text, for CLIs that load no skills at launch |
@@ -47,7 +49,7 @@ states, and runs COGNIX[WS]'s page audit (`browser` verb `audit`) on each. One m
 project a check of its own that catches expensive queries (SQLite, Postgres,
 MySQL); setup offers it only when the repository holds a database, and never
 adds the check by itself. Long runs happen in the extension's background process
-(`flow serve`), one per checkout at a time, two at once; results stay in the
+(`flow serve`), two checks or closes at once; results stay in the
 extension's data folder.
 
 Check can run on uncommitted changes. Only checks that start and finish
@@ -58,7 +60,8 @@ Each run writes its logs and changed paths in its own directory under
 
 The **Dev flow page** in the workspace has four tabs. **Board**: the
 branches in flight, with a ⋯ menu per branch to run its checks, close it,
-land it or open its agent. **Queue**: what runs now, the land queue in
+land it or open its agent. **Queue**: what runs now and what waits to
+run, each with **Cancel** and what waits also with **Next**, the land queue in
 order (move a waiting ticket earlier, later or first, or stop it; nothing
 passes the ticket holding the target) and the recent verdicts. **Checks**
 and **Activity**. The same page, all four tabs, is the **Dev flow** tab of
@@ -196,7 +199,7 @@ read the current file and a previously trusted version. The item masks
 common inline credentials and points to Scripts for changes beyond the
 summary’s size limit. Dedupe records survive a Dev flow restart.
 
-| Host identity and page request | Result for POST /page/run, /page/hooks and /page/queue |
+| Host identity and page request | Result for POST /page/run, /page/runs, /page/hooks and /page/queue |
 |---|---|
 | Host omits `hostApiVersion` or advertises API 29 or below | Released-host behavior |
 | API 30 or later and exactly one `X-PiCode-Person: 1` header | Handle the request |
@@ -211,6 +214,42 @@ unknown runs and runs requested by another agent or workspace. A queue
 token alone cannot identify an agent. A process with unrestricted access
 to the same operating system account can still interfere with other
 processes or steal a live credential.
+
+### The order of checks and closes
+
+The checks and closes of every workspace on the computer are one list, in the
+order they were asked for, and two of them run at a time. `check`, `close` and
+`wait` say which place a waiting one has. Lands are not in the list. The lands
+of one repository wait for each other, and for nothing else.
+
+**Next** moves a waiting run up. **Cancel** ends one that waits or runs. An
+agent uses the tools `next` and `cancel` with the run's ID. The person uses the
+Queue tab.
+
+| Who | Can cancel and move |
+|---|---|
+| The person | Every check and close of the workspace |
+| The agent that asked for it | Its own |
+| The agent that created that agent, in the same workspace | The created agent's, until that agent is archived |
+| Any other agent, and any agent for a run the person started | None. The answer says who can |
+
+| Request | Result |
+|---|---|
+| Next by the person | The run is the first in the list. |
+| Next by an agent | The run passes the agent's own runs and those of agents it created. It stops at the first run of anyone else, and the answer says whose. |
+| Next for a run that has started or ended, or for a land | Refused with the reason. |
+| Cancel a waiting run | It leaves the list. |
+| Cancel a running one | Its check gets 3 seconds to stop and is then killed, with the processes still linked to it. The next run starts when nothing of it is left. |
+| Cancel after the run ended | Refused. The result stays. |
+| The run ends and is cancelled at the same moment | The first of the two that was saved counts. |
+| Cancel a land | Refused. The person stops a waiting land on the Queue tab, or on its Merge card. |
+
+A cancelled run has no result: it is neither a pass nor a failure, and nothing
+is tried again. Whoever waits for it is told who cancelled it. Checks that had
+already passed stay valid for the same content. COGNIX[WS] cannot stop a review
+that a close asked for: it goes on, and the next close of the same commit reads
+it, whatever it says. If the close was writing generated files, the next close
+of that checkout writes them again, unless somebody changed them.
 
 ### Independent review
 
@@ -345,7 +384,8 @@ so **wait** with that ID still answers.
 
 | At the restart | What happens |
 |---|---|
-| Queued | It keeps its place, ahead of every Check and Close asked for later. |
+| Queued | It keeps its place in the list, also one that was moved with Next, ahead of every Check and Close asked for later. |
+| Cancelled, and still ending | What it left running is ended at the start. The run stays cancelled and does not go on. |
 | Checks running | The check that was running is stopped and runs again. Checks that passed are not repeated if all your work is committed. With uncommitted files, or a Check asked for with `--fresh`, they all run again. |
 | Generated files being written | Their commands run again, from the start. If somebody changed one of the files meanwhile, Close leaves them alone, says that there are uncommitted files and ends. If the background process and the Close were both killed at that moment, nobody noted what the files looked like: their commands run again, also over a change made since. |
 | Review being requested | COGNIX[WS] can take up to 50 seconds to answer the request, and Close cannot tell whether that review started. It asks again. If the first review is running, COGNIX[WS] refuses the second one (host 409) and Close ends incomplete. Wait for the first one to end, then close again, which asks for a new review. One that was recorded but never started ends by itself after 20 minutes. |
@@ -441,6 +481,13 @@ Add a section to `.picode.json` at the root of your repository:
 | `land` | `agent` enables self land, `coordinator` enables named-branch land, and `both` enables both (default). An existing command string containing `{branch}` still means the project's command in `both` mode. |
 | `landCommand` | A one-line shell command containing `{branch}`. Both modes use the trusted target contract. Self land runs the command from the primary checkout. Named-branch land runs it from the named worktree. |
 | `queue` | The project's own land queue, for the person: `list` prints `{"tickets":[{"ticket","branch","state","ageSeconds"}]}` in order; `move` (with `{ticket}` and `{move}`, which becomes `--front`, `--before <ticket>` or `--after <ticket>`) and `drop` (with `{ticket}`) change one ticket; `red` names a file whose presence means the target's own checks failed and the queue waits. Commands run from the main checkout |
+
+A check's command finds in its environment `FLOW_BASE`, `FLOW_HEAD` and
+`FLOW_CHANGED_FILE` (a file with the changed paths), `FLOW_KIND` (`check`,
+`close` or `land`) and, when the background process started it, `FLOW_RUN`, the
+run's ID. A script can use the last two to order heavy work of its own. They are
+a hint: anybody can set them, so they prove nothing. What such a script prints
+last is what `wait` shows, on one line of at most 200 characters.
 
 Patterns are relative to the repository root; `**` matches any number of
 folders and `*` never crosses a `/`: `*.md` is a root file, `**/*.md` any.

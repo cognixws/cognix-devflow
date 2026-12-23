@@ -35,8 +35,12 @@ import (
 type Run struct {
 	owners map[string]string // branch recipients for this live batch only
 
-	Branches  []string   `json:"branches,omitempty"`
-	QueueInfo *queueInfo `json:"queueInfo,omitempty"` // response only
+	Branches []string `json:"branches,omitempty"`
+	// In answers only, never in a run's file.
+	QueueInfo *queueInfo `json:"queueInfo,omitempty"`
+	Runs      []runLine  `json:"runs,omitempty"`
+	Now       *progress  `json:"now,omitempty"`
+	Note      string     `json:"note,omitempty"`
 
 	person       bool            // only the requester may share a pending run
 	resume       *resume         // while a check or close runs; see resume.go
@@ -48,10 +52,11 @@ type Run struct {
 	Agent        string          `json:"agent,omitempty"`
 	Workspace    string          `json:"workspace,omitempty"`
 	Owner        string          `json:"owner,omitempty"`
-	Position     int             `json:"position,omitempty"`
+	Position     int             `json:"position,omitempty"`    // in its list: 0 for a check or close that runs, 1 for a land
+	CancelledBy  string          `json:"cancelledBy,omitempty"` // the agent's name; "" for the person
 	ReceiptError string          `json:"receiptError,omitempty"`
 	Args         []string        `json:"args"`
-	State        string          `json:"state"` // running | done | interrupted
+	State        string          `json:"state"` // running (or waiting to) | done | cancelled | interrupted
 	ExitCode     int             `json:"exitCode"`
 	StartedAt    time.Time       `json:"startedAt"`
 	EndedAt      *time.Time      `json:"endedAt,omitempty"`
@@ -65,7 +70,10 @@ type server struct {
 	data           string
 	token          string
 	exe            string
-	sem            chan struct{}
+	places         int                // checks and closes that run at once
+	taken          int                // how many of them run
+	waiting        []*Run             // the checks and closes that wait, in order
+	active         map[string]*active // the runs that have not ended
 	mu             sync.Mutex
 	trustMu        sync.Mutex
 	unsavedReviews map[string]bool
@@ -74,9 +82,8 @@ type server struct {
 	lands          map[string][]*Run
 	life           context.Context // ends when the process is told to stop
 	end            context.CancelFunc
-	left           []*leftover   // commands of an earlier process
-	resumed        chan struct{} // closed when every run that went on has had its slot
-	children       map[*os.Process]bool
+	left           []*leftover            // commands of an earlier process
+	children       map[*os.Process]string // and the run of each
 }
 
 // serveInfo is what tool calls read to reach the process.
@@ -90,18 +97,22 @@ func cmdServe(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	port := fs.Int("port", envInt("PICODE_EXT_PORT", 0), "loopback port (default: PICODE_EXT_PORT or any free port)")
 	data := fs.String("data", os.Getenv("PICODE_EXT_DATA"), "data folder (default: PICODE_EXT_DATA)")
-	parallel := fs.Int("parallel", 2, "runs at once")
+	parallel := fs.Int("parallel", 2, "checks and closes at once")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *data == "" {
 		return errors.New("serve needs --data or PICODE_EXT_DATA")
 	}
+	// Its commands run in other folders and write there.
+	if abs, err := filepath.Abs(*data); err == nil {
+		*data = abs
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	s := &server{data: *data, exe: exe, sem: make(chan struct{}, max(1, *parallel)), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	s := &server{data: *data, exe: exe, places: *parallel, runs: map[string]*Run{}, done: map[string]chan struct{}{}}
 	s.life, s.end = context.WithCancel(context.Background())
 	s.life = group.With(s.life, group.Life{Records: s.recordsDir(), End: s.end})
 	if err := os.MkdirAll(s.runDir(), 0o755); err != nil {
@@ -177,6 +188,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /page/queue", s.page(s.pageQueue))
 	mux.HandleFunc("POST /page/queue", s.page(s.pageQueueChange))
 	mux.HandleFunc("POST /page/run", s.page(s.pageRun))
+	mux.HandleFunc("POST /page/runs", s.page(s.pageRunChange))
 	mux.HandleFunc("POST /check/start", s.checkStart)
 	mux.HandleFunc("POST /check/cancel", s.checkCancel)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
@@ -226,6 +238,9 @@ func (s *server) load() (cut []*Run) {
 // save writes a run's file, which holds all that a next start knows of it.
 func (s *server) save(r *Run) {
 	if r.State != "running" {
+		_ = os.Remove(s.nowPath(r.ID))
+	}
+	if r.State != "running" && r.State != "cancelled" { // see adoptGenerated
 		_ = os.Remove(s.generatingPath(r.ID))
 	}
 	b, _ := json.Marshal(savedRun{r, r.resume})
@@ -266,8 +281,8 @@ type startReq struct {
 func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	var body struct{ Kind string }
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil || !runKinds[body.Kind] && body.Kind != "wait" && body.Kind != "status" {
-		http.Error(w, "need kind check, close, land or wait", http.StatusBadRequest)
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil || !runKinds[body.Kind] && !slices.Contains([]string{"wait", "status", "cancel", "next"}, body.Kind) {
+		http.Error(w, "need kind check, close, land, wait, cancel or next", http.StatusBadRequest)
 		return
 	}
 	req, err := verifiedStart(r.Context(), body.Kind, r.Header.Get(proofHeader))
@@ -275,8 +290,23 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	if req.Kind == "status" {
-		writeJSON(w, Run{QueueInfo: s.discover(req.WorkDir, req.Workspace)})
+	switch req.Kind {
+	case "status":
+		writeJSON(w, Run{QueueInfo: s.discover(req.WorkDir, req.Workspace), Runs: s.actionable(s.actor(req.Agent, req.Workspace))})
+		return
+	case "cancel", "next":
+		act := s.cancel
+		if req.Kind == "next" {
+			act = s.next
+		}
+		run, err := act(req.waitID, s.actor(req.Agent, req.Workspace))
+		if errors.Is(err, errNoRun) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+		} else if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+		} else {
+			writeJSON(w, run)
+		}
 		return
 	}
 	if req.Kind == "wait" {
@@ -388,30 +418,42 @@ func (s *server) startRun(req startReq) *Run {
 	s.runs[id] = run
 	done := make(chan struct{})
 	s.done[id] = done
-	previous := s.resumed
+	var turn chan struct{} // nil: at once
 	if req.Kind == "land" {
-		previous = nil // lands have a queue of their own
+		s.enter(run)
 		if s.lands == nil {
 			s.lands = map[string][]*Run{}
 		}
 		queue := s.lands[req.repository]
 		if len(queue) > 0 {
-			previous = s.done[queue[len(queue)-1].ID]
+			turn = s.done[queue[len(queue)-1].ID]
 		}
 		run.Position = len(queue) + 1
 		s.lands[req.repository] = append(queue, run)
+	} else {
+		turn = s.queue(run).turn
+		s.callNext()
 	}
 	snapshot := *run
 	s.save(run)
 	s.mu.Unlock()
 	s.announce(run)
-	go s.execute(run, done, previous, req, s.runCommand)
+	go s.execute(run, done, turn, req, s.runCommand)
 	return &snapshot
 }
 
-func (s *server) execute(run *Run, done, previous chan struct{}, request startReq, command func(*Run, startReq)) {
-	if previous != nil {
-		<-previous
+// execute runs a run once turn is closed: a place for a check or close, the end
+// of the land before it for a land.
+func (s *server) execute(run *Run, done, turn chan struct{}, request startReq, command func(*Run, startReq)) {
+	s.mu.Lock()
+	ctx := s.enter(run).ctx
+	s.mu.Unlock()
+	defer s.leave(run.ID)
+	if turn != nil {
+		select {
+		case <-turn:
+		case <-ctx.Done():
+		}
 	}
 	s.mu.Lock()
 	finished := *run
@@ -422,15 +464,13 @@ func (s *server) execute(run *Run, done, previous chan struct{}, request startRe
 			finished.Stderr = fmt.Sprintf("run panicked: %v", failure)
 		}
 		if finished.cut {
-			return // its file still says running: the next start decides
+			return // cancelled, or its file still says running: the next start decides
 		}
 		now := time.Now().UTC()
 		finished.State, finished.EndedAt, finished.Position, finished.resume = "done", &now, 0, nil
 		s.finishRun(run, done, request.repository, finished)
 	}()
-	s.sem <- struct{}{}
-	defer func() { <-s.sem }()
-	if s.isStopping() {
+	if ctx.Err() != nil {
 		finished.cut = true
 		return
 	}
@@ -443,7 +483,11 @@ func (s *server) runCommand(finished *Run, request startReq) {
 	for _, m := range request.members {
 		dirs = append(dirs, m.WorkDir)
 	}
-	if err := s.awaitLeft(finished.Kind, dirs...); err != nil {
+	err := s.awaitCancelled(finished.ID, dirs...)
+	if err == nil {
+		err = s.awaitLeft(s.during(finished.ID), finished.Kind, dirs...)
+	}
+	if err != nil {
 		finished.cut = err == errStopped
 		finished.ExitCode, finished.Stderr = 1, err.Error()
 		return
@@ -474,7 +518,6 @@ func (s *server) runCommand(finished *Run, request startReq) {
 	args := append([]string{"--json"}, finished.Args...)
 	var stdout, stderr bytes.Buffer
 	var child func(args ...string) error // runs a check or close command
-	var err error
 	project, err := s.waitProject(finished.Workspace)
 	if err != nil {
 		finished.ExitCode, finished.Stderr = 1, err.Error()
@@ -482,14 +525,15 @@ func (s *server) runCommand(finished *Run, request startReq) {
 	}
 	if finished.Kind == "land" {
 		// Keep Host API credentials in the server process.
-		err = cmdLandWithTrust(s.lifetime(), finished.WorkDir, finished.Workspace, finished.Agent, finished.ID, args, &stdout, s.reportTrustRefusal)
+		err = cmdLandWithTrust(s.info(finished).in(s.lifetime()), finished.WorkDir, finished.Workspace, finished.Agent, finished.ID, args, &stdout, s.reportTrustRefusal)
 		if err != nil && s.isStopping() {
 			finished.cut = true // cut before it could land, or no longer sure
 			return
 		}
 	} else {
-		env := childenv.Flow()
+		env := append(childenv.Flow(), runID+"="+finished.ID, nowFile+"="+s.nowPath(finished.ID))
 		if finished.Kind == "close" {
+			s.adoptGenerated(finished)
 			env = append(env, generatingMark+"="+s.generatingPath(finished.ID))
 			marker, err := closeMarker()
 			if err != nil {
@@ -506,7 +550,7 @@ func (s *server) runCommand(finished *Run, request startReq) {
 			cmd.Dir = finished.WorkDir
 			cmd.Env = slices.Clone(env)
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
-			finished.cut, err = s.runChild(cmd)
+			finished.cut, err = s.runChild(finished.ID, cmd)
 			if sig := runner.Killed(err); sig != "" {
 				// It left no result, and nothing it printed says why.
 				fmt.Fprintf(&stderr, "\nThe %s was killed (%s) before it ended, so it has no result. Start it again.", finished.Kind, sig)
@@ -546,6 +590,10 @@ func (s *server) runCommand(finished *Run, request startReq) {
 
 func (s *server) finishRun(run *Run, done chan struct{}, repository string, finished Run) {
 	s.mu.Lock()
+	if run.State == "cancelled" {
+		s.mu.Unlock()
+		return // it was first: this result counts for nothing
+	}
 	*run = finished
 	if finished.Kind == "land" {
 		queue := s.lands[repository][1:]
@@ -604,6 +652,7 @@ func (s *server) waitForRun(w http.ResponseWriter, r *http.Request, id, agent, w
 	s.mu.Lock()
 	snapshot := *run
 	s.mu.Unlock()
+	snapshot.Now = s.now(&snapshot)
 	if snapshot.Kind == "land" && snapshot.State == "running" {
 		snapshot.QueueInfo = s.discover(snapshot.WorkDir, snapshot.Workspace)
 	}

@@ -220,15 +220,18 @@ func redLine(c *contract.Contract, mainDir string) string {
 }
 
 type queueRun struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"`
-	Branch  string `json:"branch"`
-	Is      string `json:"is"`
-	Text    string `json:"text"`
-	Title   string `json:"title,omitempty"`
-	Started string `json:"started"`
-	Ended   string `json:"ended,omitempty"`
-	Seconds int    `json:"seconds"`
+	ID      string   `json:"id"`
+	Kind    string   `json:"kind"`
+	Branch  string   `json:"branch"`
+	Agent   string   `json:"agent,omitempty"`
+	Place   int      `json:"place,omitempty"`   // of a check or close that waits, in the list of every workspace
+	Actions []string `json:"actions,omitempty"` // next | cancel
+	Is      string   `json:"is"`
+	Text    string   `json:"text"`
+	Title   string   `json:"title,omitempty"`
+	Started string   `json:"started"`
+	Ended   string   `json:"ended,omitempty"`
+	Seconds int      `json:"seconds"`
 }
 
 type queueOut struct {
@@ -241,6 +244,7 @@ type queueOut struct {
 	Red      string     `json:"red,omitempty"`
 	Rows     []queueRow `json:"rows"`
 	Running  []queueRun `json:"running"`
+	Waiting  []queueRun `json:"waiting"` // checks and closes without a place yet, in order
 	Verdicts []queueRun `json:"verdicts"`
 }
 
@@ -252,7 +256,7 @@ func mainDir(ws pageWorkspace) string {
 }
 
 func (s *server) pageQueue(w http.ResponseWriter, r *http.Request, ws pageWorkspace) {
-	out := queueOut{gate: readGate(ws), Rows: []queueRow{}, Running: []queueRun{}, Verdicts: []queueRun{}}
+	out := queueOut{gate: readGate(ws), Rows: []queueRow{}, Running: []queueRun{}, Waiting: []queueRun{}, Verdicts: []queueRun{}}
 	if out.State != "ready" {
 		writeJSON(w, out)
 		return
@@ -263,6 +267,16 @@ func (s *server) pageQueue(w http.ResponseWriter, r *http.Request, ws pageWorksp
 	var mergeEnded []hostapi.QueueEntry
 	agents, _ := ws.host.Agents(ws.ID)
 	agentOf := map[string]string{}
+	nameOf := map[string]string{}
+	for _, a := range agents {
+		nameOf[a.ID] = a.Name
+	}
+	asked := func(run *Run) string {
+		if run.person {
+			return "You"
+		}
+		return nameOf[run.Agent]
+	}
 	for _, t := range worktrees(ws.Path) {
 		for _, a := range agents {
 			if a.WorkDir != "" && filepath.Clean(a.WorkDir) == filepath.Clean(t.Path) && t.Branch != "" {
@@ -302,6 +316,24 @@ func (s *server) pageQueue(w http.ResponseWriter, r *http.Request, ws pageWorksp
 			q.Seconds = int(run.EndedAt.Sub(run.StartedAt).Seconds())
 		}
 		switch {
+		case run.waits():
+			q.Agent, q.Place = asked(run), run.Position
+			q.Is, q.Text, q.Actions = "none", ordinal(run.Position)+" in line", []string{"cancel"}
+			if run.Position > 1 {
+				q.Actions = []string{"next", "cancel"}
+			}
+			out.Waiting = append(out.Waiting, q)
+			continue
+		case run.State == "running" && run.Kind != "land":
+			q.Agent, q.Is, q.Text, q.Actions = asked(run), "running", "Running", []string{"cancel"}
+			if p := s.now(run); p != nil {
+				q.Title = p.Check
+				if p.Line != "" {
+					q.Title += ": " + p.Line
+				}
+			}
+			out.Running = append(out.Running, q)
+			continue
 		case run.State == "running" && run.Position > 1:
 			q.Is, q.Text = "running", "In queue · "+ordinal(run.Position)
 			out.Running = append(out.Running, q)
@@ -312,6 +344,9 @@ func (s *server) pageQueue(w http.ResponseWriter, r *http.Request, ws pageWorksp
 			continue
 		case run.State == "interrupted":
 			q.Is, q.Text = "owed", "Cut short by a restart"
+		case run.State == "cancelled":
+			st := cancelledState(run)
+			q.Is, q.Text, q.Title = st.Is, st.Text, st.Title
 		case run.Kind == "land" && run.ExitCode == 0:
 			q.Is, q.Text = "landed", "Landed"
 		case run.Kind == "land":
@@ -321,10 +356,11 @@ func (s *server) pageQueue(w http.ResponseWriter, r *http.Request, ws pageWorksp
 			q.Is, q.Text, q.Title = st.Is, st.Text, st.Title
 		default:
 			st := checkState(run)
-			q.Is, q.Text = st.Is, st.Text
+			q.Is, q.Text, q.Title = st.Is, st.Text, st.Title
 		}
 		out.Verdicts = append(out.Verdicts, q)
 	}
+	sort.Slice(out.Waiting, func(i, j int) bool { return out.Waiting[i].Place < out.Waiting[j].Place })
 	out.Verdicts = pickVerdicts(out.Verdicts, mergeVerdicts(mergeEnded, verdictRoom), verdictRoom, mergeVerdictFloor)
 	writeJSON(w, out)
 }
@@ -475,6 +511,42 @@ func (s *server) pageRun(w http.ResponseWriter, r *http.Request, ws pageWorkspac
 	}
 	run := s.startRun(start)
 	writeJSON(w, run)
+}
+
+// pageRunChange cancels a check or close of the workspace for the person, or
+// moves one that waits to the front.
+func (s *server) pageRunChange(w http.ResponseWriter, r *http.Request, ws pageWorkspace) {
+	var req struct {
+		Run    string `json:"run"`
+		Action string `json:"action"` // cancel | next
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || req.Action != "cancel" && req.Action != "next" {
+		pageErr(w, http.StatusBadRequest, "Name a run, and cancel or next.")
+		return
+	}
+	s.mu.Lock()
+	dir := ""
+	if run := s.runs[req.Run]; run != nil {
+		dir = filepath.Clean(run.WorkDir)
+	}
+	s.mu.Unlock()
+	here := false
+	for _, t := range worktrees(ws.Path) {
+		here = here || filepath.Clean(t.Path) == dir
+	}
+	if !here {
+		pageErr(w, http.StatusNotFound, "That run is not in this workspace.")
+		return
+	}
+	act := s.cancel
+	if req.Action == "next" {
+		act = s.next
+	}
+	if _, err := act(req.Run, actor{person: true, workspace: ws.ID}); err != nil {
+		pageErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
 }
 
 // mergeRows shows Merge's waiting and running entries; moving and stopping

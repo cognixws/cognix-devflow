@@ -192,7 +192,7 @@ func (s *server) runBatch(run *Run, req startReq) error {
 		if err != nil {
 			return err
 		}
-		session.ctx = s.lifetime()
+		session.ctx = s.info(run).in(s.lifetime())
 		if session.branch != m.Branch || session.branch == session.c.Main || len(session.dirty) != 0 {
 			return fmt.Errorf("%s changed or has uncommitted files", m.Branch)
 		}

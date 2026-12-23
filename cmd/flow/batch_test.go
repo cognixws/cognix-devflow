@@ -119,7 +119,7 @@ exit 9
 	}))
 	defer host.Close()
 	t.Setenv("PICODE_URL", host.URL)
-	s := &server{data: data, token: "q", sem: make(chan struct{}, 1), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	s := &server{data: data, token: "q", places: 1, runs: map[string]*Run{}, done: map[string]chan struct{}{}}
 	if err := os.MkdirAll(s.runDir(), 0700); err != nil {
 		t.Fatal(err)
 	}

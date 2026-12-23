@@ -47,7 +47,7 @@ func TestPersonPageActions(t *testing.T) {
 			t.Setenv("PICODE_EXT_PROXY_SECRET", "relay")
 			s := &server{}
 			for path, handler := range map[string]func(http.ResponseWriter, *http.Request, pageWorkspace){
-				"run": s.pageRun, "hooks": s.pageHooks, "queue": s.pageQueueChange,
+				"run": s.pageRun, "hooks": s.pageHooks, "queue": s.pageQueueChange, "runs": s.pageRunChange,
 			} {
 				req := httptest.NewRequest("POST", "/page/"+path+"?workspace=w1", strings.NewReader("{"))
 				req.Header.Set("X-PiCode-Proxy-Secret", "relay")
@@ -62,7 +62,7 @@ func TestPersonPageActions(t *testing.T) {
 			}
 			wantLookups := int32(0)
 			if row.status == 400 {
-				wantLookups = 3
+				wantLookups = 4
 			}
 			if lookups.Load() != wantLookups {
 				t.Errorf("workspace lookups before authorization: got %d, want %d", lookups.Load(), wantLookups)
