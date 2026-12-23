@@ -179,10 +179,13 @@ func TestWhoCanCancelAndMove(t *testing.T) {
 			}
 		}
 	}
-	if s := held(t, 1); true {
-		if _, err := s.cancel("nothing", actor{person: true}); err != errNoRun {
-			t.Error(err)
-		}
+	s := held(t, 1)
+	if _, err := s.cancel("nothing", actor{person: true}); err != errNoRun {
+		t.Error(err)
+	}
+	// Without a name nobody is anybody's creator, nor who asked.
+	if who := s.actor("", "w1"); who.may(&Run{}) || who.may(&Run{Agent: "a1"}) || who.may(&Run{Agent: "a2"}) {
+		t.Errorf("%+v", who)
 	}
 }
 
@@ -275,6 +278,14 @@ func TestTheFirstSavedCounts(t *testing.T) {
 		t.Errorf("%d places taken, y is %d in the list", s.taken, s.runs["y"].Position)
 	}
 
+	// Cancelled just before its command: it does not start.
+	s, _, _ = mine()
+	s.cancel("x", actor{person: true})
+	file := filepath.Join(s.data, "started")
+	if cut, err := s.runChild("x", exec.Command("touch", file)); !cut || err != nil || exists(file) {
+		t.Errorf("started: %v %v", cut, err)
+	}
+
 	// Two at the same time: one is told who was first.
 	s, run, done = mine()
 	errs := make(chan error, 2)
@@ -283,6 +294,42 @@ func TestTheFirstSavedCounts(t *testing.T) {
 	}
 	if a, b := <-errs, <-errs; (a == nil) == (b == nil) {
 		t.Errorf("%v, %v", a, b)
+	}
+}
+
+// A close that passes just as it is cancelled asks for no review. One that does
+// not end is killed.
+func TestWhatACancelledCommandAnswers(t *testing.T) {
+	t.Setenv("PICODE_URL", "")
+	for name, script := range map[string]string{
+		"passes":       `trap 'exit 4' TERM; echo x > "$0"; while [ -e "$0" ]; do sleep 0.02; done`,
+		"does not end": `trap '' TERM; echo x > "$0"; while [ -e "$0" ]; do sleep 0.02; done`,
+	} {
+		s := held(t, 1, &Run{ID: "x", Kind: "close"})
+		s.done["x"] = make(chan struct{})
+		file := filepath.Join(t.TempDir(), "runs")
+		cut := make(chan error, 1)
+		go func() {
+			was, err := s.runChild("x", exec.Command("/bin/sh", "-c", script, file))
+			if !was {
+				err = fmt.Errorf("not cut: %v", err)
+			}
+			s.leave("x")
+			cut <- err
+		}()
+		eventually(t, "it runs", func() bool { return exists(file) })
+		started := time.Now()
+		if _, err := s.cancel("x", actor{person: true}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-cut:
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		case <-time.After(time.Second):
+			t.Errorf("%s: it still runs %s after the cancel", name, time.Since(started).Round(time.Millisecond))
+		}
 	}
 }
 
@@ -403,16 +450,12 @@ func TestACancelledRunIsNotResumed(t *testing.T) {
 			p := startProcess(t, a, data, "--parallel=1")
 			run := p.ask(t, "close", dir, nil)
 			eventually(t, "slow runs", func() bool { return len(entries(out+"/slow")) == 1 })
-			cancelled := run
+			which := run
 			if waits {
-				cancelled = p.ask(t, "check", dir, map[string]any{"only": "quick"})
+				which = p.ask(t, "check", dir, map[string]any{"only": "quick"})
 			}
-			go p.askAs("a1", "cancel", dir, map[string]any{"run": cancelled.ID})
-			eventually(t, "the cancel is saved", func() bool {
-				b, _ := os.ReadFile(filepath.Join(data, "runs", cancelled.ID+".json"))
-				saved, ok := readRun(b)
-				return ok && saved.State == "cancelled"
-			})
+			go p.askAs("a1", "cancel", dir, map[string]any{"run": which.ID})
+			eventually(t, "the cancel is saved", func() bool { return cancelled(data, which.ID) })
 			p.end(t, syscall.SIGKILL, true)
 			if !alive(out + "/slow") {
 				t.Fatal("the check had ended: this proves nothing")
@@ -427,7 +470,7 @@ func TestACancelledRunIsNotResumed(t *testing.T) {
 			} else {
 				eventually(t, "the check is ended", func() bool { return !alive(out + "/slow") })
 			}
-			if got := p.ask(t, "wait", dir, map[string]any{"run": cancelled.ID}); got.State != "cancelled" || got.CancelledBy != "Leticia" {
+			if got := p.ask(t, "wait", dir, map[string]any{"run": which.ID}); got.State != "cancelled" || got.CancelledBy != "Leticia" {
 				t.Fatalf("%+v", got)
 			}
 			if quick, slow := len(entries(out+"/quick")), len(entries(out+"/slow")); quick != 1 || slow != 1+btoi(waits) {
@@ -435,6 +478,12 @@ func TestACancelledRunIsNotResumed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func cancelled(data, id string) bool {
+	b, _ := os.ReadFile(filepath.Join(data, "runs", id+".json"))
+	saved, ok := readRun(b)
+	return ok && saved.State == "cancelled"
 }
 
 func btoi(b bool) int {
@@ -453,11 +502,13 @@ func TestTheReviewOfACancelledClose(t *testing.T) {
 		verdict string // when the next close reads it
 		early   bool   // cancelled before the app answered the request
 		moved   bool   // the next close is of another commit
+		ended   bool   // it said so before the next close
 		asked   int
 		code    int
 	}{
 		{name: "passes later", verdict: "PASS", asked: 1},
 		{name: "says FIX", verdict: "FIX", asked: 1, code: 1},
+		{name: "had said FIX by then", verdict: "FIX", ended: true, asked: 1, code: 1},
 		{name: "asked for, not answered yet", verdict: "PASS", early: true, asked: 1},
 		{name: "of an older commit", verdict: "PASS", moved: true, asked: 2},
 	} {
@@ -477,18 +528,31 @@ func TestTheReviewOfACancelledClose(t *testing.T) {
 				defer a.mu.Unlock()
 				return len(a.asked) == 1 && (tc.early || a.reads > 0)
 			})
+			if status := p.ask(t, "status", dir, nil); len(status.Runs) != 1 || status.Runs[0].Now != nil {
+				t.Fatalf("no check runs now: %+v", status.Runs)
+			}
 			p.ask(t, "cancel", dir, map[string]any{"run": run.ID})
+			if !tc.early { // it does not stay until the review ends
+				check := p.ask(t, "check", dir, map[string]any{"only": "quick"})
+				if got := p.ask(t, "wait", dir, map[string]any{"run": check.ID}); got.State != "done" {
+					t.Fatalf("the checkout is still held: %+v", got)
+				}
+			}
 			if tc.moved {
 				git(t, dir, "commit", "--allow-empty", "-qm", "next")
+			}
+			if tc.ended {
+				a.set(func() { a.verdict = tc.verdict })
 			}
 			again := p.ask(t, "close", dir, nil)
 			if tc.early {
 				time.Sleep(200 * time.Millisecond)
 				a.set(func() { close(a.hold); a.hold = nil })
 			}
-			// It waits for the review that still runs.
-			a.set(func() { a.reads = 0 })
-			eventually(t, "the review is read", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.reads > 0 })
+			if !tc.ended { // it waits for the review that still runs
+				a.set(func() { a.reads = 0 })
+				eventually(t, "the review is read", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.reads > 0 })
+			}
 			a.set(func() { a.verdict = tc.verdict })
 			got := p.ask(t, "wait", dir, map[string]any{"run": again.ID})
 			read := result(t, got)
@@ -516,9 +580,10 @@ func TestTheReviewOfACancelledClose(t *testing.T) {
 func TestGeneratedFilesOfACancelledClose(t *testing.T) {
 	for _, tc := range []struct {
 		name, edit, said string
-		restart          bool
+		restart, killed  bool
 	}{
 		{name: "half made"},
+		{name: "half made, all killed before it ended", killed: true},
 		{name: "half made, and a restart since", restart: true},
 		{name: "half made, then changed by somebody", edit: "made", said: "1 uncommitted path(s): commit or discard them first"},
 		{name: "half made beside a change of somebody", edit: "other", said: "2 uncommitted path(s): commit or discard them first"},
@@ -527,13 +592,23 @@ func TestGeneratedFilesOfACancelledClose(t *testing.T) {
 			t.Parallel()
 			out, data := t.TempDir(), t.TempDir()
 			gen := fmt.Sprintf(`if [ ! -e %[1]s/go ]; then echo half > made; touch %[1]s/ready; sleep 30; fi; echo whole > made`, out)
+			if tc.killed {
+				gen = "trap '' TERM; " + strings.Replace(gen, "sleep 30", "while [ -d "+out+" ]; do sleep 0.05; done", 1)
+			}
 			section := fmt.Sprintf(`{"flow":1,"full":"true","checks":{"unit":{"run":"echo x >> %s/unit","when":["change"]}},"generated":[{"run":%q,"files":["made"]}]}`, out, gen)
 			dir := branch(t, section, map[string]string{"made": "whole\n", "other": "theirs\n"})
 			a := newApp(t, dir, section)
 			p := startProcess(t, a, data)
 			run := p.ask(t, "close", dir, nil)
 			eventually(t, "the command runs", func() bool { return exists(out + "/ready") })
-			p.ask(t, "cancel", dir, map[string]any{"run": run.ID})
+			if tc.killed {
+				go p.askAs("a1", "cancel", dir, map[string]any{"run": run.ID})
+				eventually(t, "the cancel is saved", func() bool { return cancelled(data, run.ID) })
+				p.end(t, syscall.SIGKILL, false)
+				p = startProcess(t, a, data)
+			} else {
+				p.ask(t, "cancel", dir, map[string]any{"run": run.ID})
+			}
 			write(t, out, map[string]string{"go": ""})
 			if tc.edit != "" {
 				write(t, dir, map[string]string{tc.edit: "mine"})
@@ -664,6 +739,7 @@ func TestLandsWaitOnlyForTheirRepository(t *testing.T) {
 	if got := <-started; got != "b" {
 		t.Fatal(got)
 	}
+	eventually(t, "the lands end", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.lands) == 0 })
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.taken != 2 || s.runs["c3"].Position != 1 {
