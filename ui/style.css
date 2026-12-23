@@ -100,7 +100,8 @@ button.icon svg.fill{fill:currentColor;stroke:none}
 .q-acts .danger,.q-acts .stop-slot{margin-left:6px}
 .stop-slot{display:inline-block;width:70px}
 button.danger{height:28px;padding:0 10px;color:var(--pc-danger);border-color:color-mix(in srgb,var(--pc-danger) 45%,var(--pc-border-strong))}
-button.danger-fill{background:var(--pc-danger);border-color:var(--pc-danger);color:#fff;font-weight:600}
+button.danger:hover{color:color-mix(in srgb,var(--pc-danger) 78%,var(--pc-text))}
+button.danger-fill{background:var(--pc-danger);border-color:var(--pc-danger);color:var(--pc-panel);font-weight:600}
 .runs .confirm{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center}
 .tr.confirm{grid-template-columns:minmax(0,1fr) auto}
 .tr.confirm,.runs .confirm{background:color-mix(in srgb,var(--pc-danger) 7%,var(--pc-panel))}
@@ -162,6 +163,7 @@ button.small{height:28px;padding:0 10px}
   .runs .run.open{grid-template-columns:64px minmax(0,1fr) auto}
   .runs .run.open .run-acts{grid-column:2 / -1;grid-row:3;justify-content:flex-start}
   .runs .run.open .run-acts button{height:36px}
+  .runs .run.open .sub{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere}
   .runs .confirm{grid-template-columns:1fr}
 }
 .q-acts .danger,.q-acts .stop-slot{width:68px;margin-left:6px;justify-content:center;flex:none}

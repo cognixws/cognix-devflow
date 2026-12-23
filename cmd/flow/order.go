@@ -209,7 +209,7 @@ func (who actor) refusal(run *Run, what string) error {
 	}
 }
 
-var errNoRun = errors.New("not found")
+var errNoRun = errors.New("There is no check or close with that run in this workspace. The status tool lists the ones you can cancel or move.")
 
 // theirs finds a run that the actor can cancel or move; under mu.
 func (s *server) theirs(id, what string, who actor) (*Run, error) {
@@ -224,7 +224,11 @@ func (s *server) theirs(id, what string, who actor) (*Run, error) {
 	case run.State == "cancelled":
 		return nil, fmt.Errorf("This %s was already cancelled by %s.", run.Kind, run.cancelledBy())
 	case run.State != "running" && what == "cancel":
-		return nil, fmt.Errorf("This %s had already ended, so nothing was cancelled and its result stays. Read it with wait.", run.Kind)
+		read := " Read it with wait."
+		if who.person {
+			read = ""
+		}
+		return nil, fmt.Errorf("This %s had already ended, so nothing was cancelled and its result stays.%s", run.Kind, read)
 	case run.State != "running":
 		return nil, fmt.Errorf("This %s has already ended.", run.Kind)
 	}

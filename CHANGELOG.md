@@ -5,6 +5,7 @@
 - Cancel a check or a close, waiting or running: with **Cancel** in the Queue tab, or with the new `cancel` tool. An agent can cancel its own and those of agents it created. The run gives no result and is not a pass, its processes end, and the next one starts when they are gone. Checks that had already passed stay valid, and the next close of the same commit reads a review it had asked for.
 - Move a waiting check or close up: with **Next** in the Queue tab, or with the new `next` tool. The person moves it to the front. An agent passes only its own runs and those of agents it created.
 - The Queue tab lists the checks and closes that wait, in order. `check`, `close`, `wait` and the Board say which place one has. The order stays through a restart.
+- The red button that confirms a stop or a cancel is readable in the dark theme.
 - Lands no longer share the two places of checks and closes. A land starts when the one before it in the same repository has ended, whatever else runs.
 - While a check runs, `wait` and `status` show which one it is and the last line of its log. `status` lists the runs you can cancel or move.
 - A check's command finds `FLOW_RUN` and `FLOW_KIND` in its environment.
