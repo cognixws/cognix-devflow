@@ -1,26 +1,26 @@
 ---
 name: quality-gate
-description: Before you say a change is done — run the Dev flow close, then the judgement checklist (one change, tests, decision table, dependencies, effect named, docs), then one independent review (the close tool's review when extensions.devflow.review is set, otherwise a fresh-context agent that did not write the code), and report PASS or FAIL honestly with its verdict verbatim.
+description: Before you say a change is done — run the Dev flow close, answer the judgement checklist, get one independent review (close's own when extensions.devflow.review is set, else a fresh-context agent), and report PASS or FAIL with its verdict verbatim.
 ---
 
 # Quality gate
 
 Run this before you call any change done. A failure reported honestly beats
-a pass reported falsely.
+a pass reported falsely. If the project has a skill that adds to this one,
+read it next: it names the local commands and rules.
 
 ## The mechanical part is one call
 
 Call the Dev flow **close** tool (in a shell: `flow close`). It refuses an
 uncommitted tree, runs the checks this change needs (reusing passes on the
-same content), applies the project's rules and lists what is still owed:
-the handoff note, a changelog fragment, an index row. Do not run the
-project's tests one by one in twenty turns; when close fails, fix the cause
-and close again.
+same content), applies the project's rules and lists what is still owed. Do
+not run the project's tests one by one in twenty turns; when close fails,
+fix the cause and close again.
 
-When integration is authorized, Status and Land show other reviewed
-branches ready to land. The tool batches selected names on a supporting
-queue. Use `branches` for the full list of branches you can land by name.
-Keep the run ID and check each member with Wait.
+A request for a review only stops after close; it does not authorize a
+merge. When integration is authorized, Status and Land show other reviewed
+branches ready to land; name the ones to batch in `branches`, keep the run
+ID and check each member with Wait.
 
 ## The judgement part (read the diff against the main branch)
 
@@ -38,58 +38,54 @@ Keep the run ID and check each member with Wait.
    model, process) → a decision record (`decision-record` skill).
 7. **User-visible change** → a fragment in the changelog folder, never the
    changelog file itself.
-8. **Handoff**: one note (`handoff-note` skill).
-9. **Screens changed?** Look at them on a test instance, not in production;
-   reading source or DOM JSON is not a visual verdict.
+8. **Handoff**: one note (`handoff-note` skill), if the project keeps notes.
+9. **Interface changed?** Each skill that applies gave its verdict:
+   `ui-review` for a screen or its copy, `navigation-review` for a route,
+   Back, dialog or cross-section link, `render-perf` for a list, feed, chat
+   or stream. One skipped or FAIL → this gate is FAIL.
 
 ## Independent review before the report
 
 **First, look at the project's contract.** When `extensions.devflow.review`
 is set (for example `{"provider": "review", "on": "close", "require":
-"PASS"}`), the **close** tool's review IS the independent review. Close
-asks for one review of HEAD and completes only when it
-passes. Do not start another reviewer: no subagent, no `claude -p`, no
-agent you create to stand in for it. Then:
+"PASS"}`), the **close** tool's review IS the independent review: close asks
+for one review of HEAD and completes only when it passes. Do not start
+another reviewer: no subagent, no `claude -p`, no agent you create to stand
+in for it. Then:
 
 - findings at or above the blocking severity (by default P0–P2) block:
   fix each with a test that fails first, commit and close again;
-- a finding below it (P3 by default) passes; put it in the report with
-  its note and fix it if cheap;
+- a finding below it passes; report it with its note, fix it if cheap;
 - report the review's verdict and run id **verbatim**;
-- if the review cannot start, report the error
-  verbatim and stop: the person (or whoever assigned the task) decides.
-  Never remove the `review` field to get through.
+- if the review cannot start, report the error verbatim and stop: whoever
+  assigned the task decides. Never remove the `review` field to get through.
 
-Whoever assigned the task may still add a second opinion of their own;
-it does not replace that verdict.
+A second opinion from whoever assigned the task does not replace that
+verdict.
 
-**Without `extensions.devflow.review`**, start one independent review
-yourself, as below. Your own review misses what a fresh reader finds.
-Before you report a change to product code as done, start **one**
-independent review. This is not a new gate: it replaces waiting for
-whoever assigned the task (a coordinator, a lead, the person) to send a
-reviewer. They may still ask for another, and do for anything that
-touches a security boundary, real user data or money.
+**Without `extensions.devflow.review`**, start **one** independent review
+yourself before you report a change to product code as done; your own misses
+what a fresh reader finds. It is not a new gate: it replaces waiting for
+whoever assigned the task to send a reviewer. They may still ask for
+another, and do for a security boundary, real user data or money.
 
-1. **Reviewer**: an agent that did not write the code — a subagent with a
+1. **Reviewer**: an agent that did not write the code: a subagent with a
    fresh context, on the strongest model your CLI offers. Not this
    conversation, and not a fork of it.
 2. **Given**: the diff range and the brief below, unchanged but for the
    placeholders. Not your conclusions, test claims or summary.
 3. **Read-only**: it edits, commits and runs nothing that changes state.
 4. **After**: fix each finding with a test that fails first, close again,
-   then report with the verdict and findings attached **verbatim**, not
-   summarised. A finding you believe is wrong is never fixed silently or
-   dropped: it stays in the report with your reason, and the work is not
-   done until whoever assigned it decides.
-5. **Docs-only changes and study branches** (research, investigation) get
-   a fact-check review in the same shape: in the brief, the "Hunt, layer
-   by layer:" block and its bullets become "Check each claim in the diff
-   against the source it cites and against the code it describes; a claim
-   with no source is a finding."
+   then report the verdict and findings **verbatim**. A finding you believe
+   is wrong stays in the report with your reason, never fixed silently or
+   dropped, and the work is not done until whoever assigned it decides.
+5. **Docs-only changes and study branches** get a fact-check in the same
+   shape: in the brief, the "Hunt, layer by layer:" block and its bullets
+   become "Check each claim in the diff against the source it cites and
+   against the code it describes; a claim with no source is a finding."
 6. **No subagents in your CLI?** Ask the person or the coordinator for the
-   review, and wait for it. Reviewing your own change in the same
-   conversation is not independent; never call it that.
+   review, and wait. Reviewing your own change in the same conversation is
+   not independent; never call it that.
 
 The brief:
 
@@ -131,6 +127,7 @@ not verified: what you could not check, and why.
 quality-gate: PASS (close ✓ review PASS run <run-id> tests +4 decision-table 6/6 changelog +1)
 quality-gate: PASS (close ✓ tests +4 decision-table 6/6 changelog +1; review FIX → 2 fixed, tests +2)
 quality-gate: FAIL (close: test failed — CartTotals.half_cent)
+quality-gate: FAIL (prose: the blocked line is "Request failed." — rewriting)
 ```
 
 Below the line, the review's verdict (and run id, when Close reviewed)

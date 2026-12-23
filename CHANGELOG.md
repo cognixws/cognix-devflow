@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Two new skills for any project: `navigation-review` (routes, Back, dialogs, links between sections) and `render-perf` (lists, feeds, chats and streams, measured before and after).
+- `ui-review` now covers a whole screen change: how much text each kind of surface takes, a card for the sentences, the full list of slop to refuse, a before and after comparison read by a fresh reader, and what to do without COGNIX[WS]'s page audit. Its verdict lines go in the reply and the commit message when the project keeps no handoff notes.
+- `quality-gate` names the skill for each kind of interface change and fails when one was skipped.
+- A project can add its own commands and components to a Dev flow skill with a skill of its own that names the one it adds to.
+
 ## 0.25.0
 
 - Cancel a check or a close, waiting or running: with **Cancel** in the Queue tab, or with the new `cancel` tool. An agent can cancel its own and those of agents it created. The run gives no result and is not a pass, its processes end, and the next one starts when they are gone. Checks that had already passed stay valid, and the next close of the same commit reads a review it had asked for.

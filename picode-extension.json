@@ -239,6 +239,8 @@
                     "decision-table",
                     "dev-flow-setup",
                     "ui-review",
+                    "navigation-review",
+                    "render-perf",
                     "failure-review",
                     "diagnosing-bugs",
                     "query-cost"
@@ -331,6 +333,8 @@
       "skills/decision-table",
       "skills/dev-flow-setup",
       "skills/ui-review",
+      "skills/navigation-review",
+      "skills/render-perf",
       "skills/failure-review",
       "skills/diagnosing-bugs",
       "skills/query-cost"
