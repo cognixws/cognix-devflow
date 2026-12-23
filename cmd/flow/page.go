@@ -341,8 +341,9 @@ func checkState(run *Run) state {
 		return state{Is: "running", Text: map[string]string{"check": "Running checks", "close": "Closing"}[run.Kind]}
 	}
 	var res struct {
-		Checks  []checkOut `json:"checks"`
-		Waiting []string   `json:"waiting"`
+		Checks  []checkOut   `json:"checks"`
+		Waiting []string     `json:"waiting"`
+		Review  *closeReview `json:"review"`
 	}
 	_ = json.Unmarshal(run.Result, &res)
 	n, failed := 0, []string{}
@@ -360,9 +361,13 @@ func checkState(run *Run) state {
 	case len(failed) > 0:
 		return state{Is: "failed", Text: "Failed · " + strings.Join(failed, ", ")}
 	case run.ExitCode != 0 && run.Kind == "check":
-		return state{Is: "failed", Text: "Failed"}
+		return state{Is: "failed", Text: "Failed", Title: run.Stderr}
 	case len(res.Waiting) > 0:
-		return state{Is: "owed", Text: "Not run · " + strings.Join(res.Waiting, ", "), Title: fmt.Sprintf("Passed %d of %d. The rest run once the review passes.", n, n+len(res.Waiting))}
+		rest := "The rest run once the review passes."
+		if res.Review != nil && res.Review.passed() {
+			rest = "The rest were cut short after the review passed. Close again."
+		}
+		return state{Is: "owed", Text: "Not run · " + strings.Join(res.Waiting, ", "), Title: fmt.Sprintf("Passed %d of %d. %s", n, n+len(res.Waiting), rest)}
 	}
 	return state{Is: "passed", Text: "Passed " + strconv.Itoa(n) + " of " + strconv.Itoa(n)}
 }
@@ -381,7 +386,7 @@ func reviewState(run *Run, tree worktree, policy contract.Review, dirty bool) st
 		return current
 	}
 	if dirty || run.State != "done" || run.ExitCode != 0 || !out.OK || out.Review == nil ||
-		out.Review.BlockP3 != bool(policy.BlockOn) || out.Review.Provider != policy.Provider || !checkID.MatchString(out.Review.ID) || out.Review.Verdict != "PASS" && out.Review.Verdict != "owner waiver" {
+		out.Review.BlockP3 != bool(policy.BlockOn) || out.Review.Provider != policy.Provider || !checkID.MatchString(out.Review.ID) || !out.Review.passed() {
 		return state{Is: "none"}
 	}
 	return current

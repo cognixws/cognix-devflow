@@ -301,3 +301,26 @@ func TestTrustSeverity(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// Nothing else in the question says it, and with this change alone the text
+// would call the settings the same.
+func TestTheTrustQuestionNamesTheTimeLimitOfTheFullGate(t *testing.T) {
+	with := func(full string, minutes int) *contract.Contract {
+		return &contract.Contract{Full: full, FullTimeoutMin: minutes}
+	}
+	for _, tc := range []struct {
+		name        string
+		old, now    *contract.Contract
+		says, never string
+	}{
+		{"longer", with("make ci", 0), with("make ci", 240), "Full check time limit changed from 45 to 240 minutes.", "match the last trusted"},
+		{"back to the usual", with("make ci", 240), with("make ci", 0), "Full check time limit changed from 240 to 45 minutes.", "match the last trusted"},
+		{"the same", with("make ci", 60), with("make ci", 60), "match the last trusted settings", "time limit"},
+		{"45, said or not", with("make ci", 0), with("make ci", 45), "match the last trusted settings", "time limit"},
+	} {
+		got := describeTrustChanges(tc.old, tc.now)
+		if !strings.Contains(got, tc.says) || strings.Contains(got, tc.never) {
+			t.Errorf("%s: %s", tc.name, got)
+		}
+	}
+}

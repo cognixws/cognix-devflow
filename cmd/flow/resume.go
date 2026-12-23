@@ -274,6 +274,10 @@ func (s *server) runChild(cmd *exec.Cmd) (cut bool, err error) {
 	case <-s.lifetime().Done():
 		return true, nil
 	case <-time.After(2 * time.Second):
+		if info, err := readServe(s.data); err == nil && info.PID != os.Getpid() {
+			s.end() // the run is the other process's now: see errTookOver
+			return true, nil
+		}
 		return false, errors.New("The run was stopped before its checks finished. Start it again.")
 	}
 }

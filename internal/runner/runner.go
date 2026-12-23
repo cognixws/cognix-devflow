@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cognixws/cognix-devflow/internal/childenv"
@@ -142,7 +143,26 @@ func once(ctx context.Context, s Spec, log io.Writer, attempt int) (ok, timedOut
 	if err != nil && !errors.As(err, &exit) {
 		fmt.Fprintf(log, "\n--- flow: %s: %v ---\n", s.Name, err)
 	}
+	if sig := Killed(err); sig != "" {
+		fmt.Fprintf(log, "\n--- flow: %s was killed (%s) ---\n", s.Name, sig)
+	}
 	return err == nil, false
+}
+
+// Killed names the signal that ended a command, or a command its shell ran,
+// before it could answer. It is "" for a command that answered.
+func Killed(err error) string {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return ""
+	}
+	sig := syscall.Signal(exit.ExitCode() - 128) // how a shell says it
+	if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		sig = status.Signal()
+	} else if sig != syscall.SIGKILL && sig != syscall.SIGTERM && sig != syscall.SIGSEGV && sig != syscall.SIGABRT {
+		return "" // an exit code of the command's own
+	}
+	return fmt.Sprintf("signal %d, %s", int(sig), sig)
 }
 
 // failedTests reads the JUnit report(s) and names the failing test cases as

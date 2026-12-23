@@ -190,6 +190,43 @@ func alive(path string) bool {
 	return false
 }
 
+// A check that ignores the stop is the slowest one: killed after its grace, and
+// all of it still inside the app's 5 seconds. When it is not, the test says when
+// each process ended.
+func TestASlowStopFitsTheAppsLimit(t *testing.T) {
+	out, data := t.TempDir(), t.TempDir()
+	section := fmt.Sprintf(`{"flow":1,"full":"true","checks":{"slow":{"run":%q,"when":["change"]}}}`, fmt.Sprintf(`trap '' TERM; echo $$ > %[1]s/slow; while [ -d %[1]s ]; do sleep 0.05; done`, out))
+	dir := branch(t, section, nil)
+	p := startProcess(t, newApp(t, dir, section), data)
+	p.ask(t, "close", dir, nil)
+	eventually(t, "slow starts", func() bool { return len(entries(out+"/slow")) == 1 })
+	left, _ := filepath.Glob(filepath.Join(data, "running", "*.json"))
+	var r struct{ Owner struct{ PID int } }
+	if len(left) != 1 {
+		t.Fatalf("records %v", left)
+	}
+	b, _ := os.ReadFile(left[0])
+	json.Unmarshal(b, &r)
+	check, _ := strconv.Atoi(entries(out + "/slow")[0])
+
+	started := time.Now()
+	syscall.Kill(-p.Process.Pid, syscall.SIGTERM)
+	go p.Wait()
+	steps, waits := "", map[string]int{"the check": check, "its command": r.Owner.PID, "the background process": p.Process.Pid}
+	for len(waits) > 0 && time.Since(started) < time.Minute {
+		for name, pid := range waits {
+			if syscall.Kill(pid, 0) != nil {
+				steps += fmt.Sprintf("\n%s ended after %s", name, time.Since(started).Round(time.Millisecond))
+				delete(waits, name)
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if took := time.Since(started); took > 5*time.Second || took < group.Grace {
+		t.Fatalf("the stop took %s:%s", took.Round(time.Millisecond), steps)
+	}
+}
+
 // A restart does not cost a check or a close: the run goes on under its ID.
 //
 //	at the restart                      | after it
@@ -210,7 +247,7 @@ func TestRunsGoOnAfterARestart(t *testing.T) {
 	// slow records its shell and waits for the file "go".
 	setup := func(t *testing.T, before string) (dir, out, data string, a *app) {
 		out, data = t.TempDir(), t.TempDir()
-		slow := before + fmt.Sprintf(`for p in $(cat %[1]s/slow 2>/dev/null); do kill -0 $p 2>/dev/null && echo $p >> %[1]s/overlap; done; echo $$ >> %[1]s/slow; cat /proc/$$/cgroup >> %[1]s/where 2>/dev/null; while [ ! -e %[1]s/go ]; do sleep 0.02; done && rm -f %[1]s/pid`, out)
+		slow := before + fmt.Sprintf(`for p in $(cat %[1]s/slow 2>/dev/null); do kill -0 $p 2>/dev/null && echo $p >> %[1]s/overlap; done; echo $$ >> %[1]s/slow; cat /proc/$$/cgroup >> %[1]s/where 2>/dev/null; while [ -d %[1]s ] && [ ! -e %[1]s/go ]; do sleep 0.02; done && rm -f %[1]s/pid`, out)
 		section := fmt.Sprintf(`{"flow":1,"full":"true","checks":{"fast":{"run":%q,"when":["change"]},"slow":{"run":%q,"when":["change"]}},"review":{"provider":"review","on":"close","require":"PASS"}}`, "echo x >> "+out+"/fast", slow)
 		dir = repo(t)
 		write(t, dir, map[string]string{".picode.json": `{"extensions":{"devflow":` + section + `}}`})
@@ -716,7 +753,7 @@ func TestGeneratedFilesAfterARestart(t *testing.T) {
 func TestOneProcessForADataFolder(t *testing.T) {
 	setup := func(t *testing.T) (dir, out, data string, a *app) {
 		out, data = t.TempDir(), t.TempDir()
-		unit := fmt.Sprintf(`trap 'exit 0' TERM; echo $$ >> %[1]s/unit; while [ ! -e %[1]s/go ]; do sleep 0.02; done`, out)
+		unit := fmt.Sprintf(`trap 'exit 0' TERM; echo $$ >> %[1]s/unit; while [ -d %[1]s ] && [ ! -e %[1]s/go ]; do sleep 0.02; done`, out)
 		section := fmt.Sprintf(`{"flow":1,"full":"true","checks":{"unit":{"run":%q,"when":["change"]}}}`, unit)
 		dir = branch(t, section, nil)
 		return dir, out, data, newApp(t, dir, section)
@@ -786,6 +823,48 @@ func TestOneProcessForADataFolder(t *testing.T) {
 	})
 }
 
+// Only the lock keeps a second process off a data folder. If somebody removes
+// its file, the first one finds that another took over what it runs. It then
+// ends, and leaves the runs to the other one.
+func TestTheOneWhoseRunsWereTakenEnds(t *testing.T) {
+	for _, kind := range []string{"close", "land"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			out, data := t.TempDir(), t.TempDir()
+			unit := fmt.Sprintf(`echo $$ >> %[1]s/unit; while [ -d %[1]s ] && [ ! -e %[1]s/go ]; do sleep 0.02; done`, out)
+			section := fmt.Sprintf(`{"flow":1,"full":"true","landCommand":"echo {branch}","checks":{"unit":{"run":%q,"when":["change"]}}}`, unit)
+			dir := branch(t, section, nil)
+			a := newApp(t, dir, section)
+			first := startProcess(t, a, data)
+			run := first.ask(t, kind, dir, nil)
+			eventually(t, "the check runs", func() bool { return len(entries(out+"/unit")) == 1 })
+			if err := os.Remove(filepath.Join(data, "serve.lock")); err != nil {
+				t.Fatal(err)
+			}
+			second := startProcess(t, a, data)
+			ended := make(chan struct{})
+			go func() { first.Wait(); close(ended) }()
+			select {
+			case <-ended:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the first one stays")
+			}
+			if first.ProcessState.Success() {
+				t.Error("it ended as if it had been told to")
+			}
+			want := "interrupted"
+			if kind == "close" {
+				want = "done"
+				eventually(t, "the check runs again", func() bool { return len(entries(out+"/unit")) == 2 })
+			}
+			write(t, out, map[string]string{"go": ""})
+			if got := second.ask(t, "wait", dir, map[string]any{"run": run.ID}); got.State != want || want == "done" && got.ExitCode != 0 {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}
+
 // A land command that a next start could not know of is not started.
 func TestALandWithoutARecord(t *testing.T) {
 	if os.Getuid() == 0 {
@@ -814,8 +893,8 @@ func TestALandWithoutARecord(t *testing.T) {
 func TestALandWhenTheProcessStops(t *testing.T) {
 	setup := func(t *testing.T) (dir, out, data string, a *app, land func(p *process) *Run) {
 		out, data = t.TempDir(), t.TempDir()
-		unit := fmt.Sprintf(`echo $$ >> %[1]s/unit; while [ ! -e %[1]s/checked ]; do sleep 0.02; done`, out)
-		command := fmt.Sprintf(`echo start >> %[1]s/land; echo $$ >> %[1]s/landing; while [ ! -e %[1]s/go ]; do sleep 0.02; done; echo end >> %[1]s/land; echo {branch} >/dev/null`, out)
+		unit := fmt.Sprintf(`echo $$ >> %[1]s/unit; while [ -d %[1]s ] && [ ! -e %[1]s/checked ]; do sleep 0.02; done`, out)
+		command := fmt.Sprintf(`echo start >> %[1]s/land; echo $$ >> %[1]s/landing; while [ -d %[1]s ] && [ ! -e %[1]s/go ]; do sleep 0.02; done; echo end >> %[1]s/land; echo {branch} >/dev/null`, out)
 		section := fmt.Sprintf(`{"flow":1,"full":"true","landCommand":%q,"checks":{"unit":{"run":%q,"when":["change"]}}}`, command, unit)
 		dir = branch(t, section, nil)
 		a = newApp(t, dir, section)

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // A Close with checks that wait for the review: "quick" does not, "slow" and
@@ -20,7 +21,7 @@ func TestChecksAfterTheReview(t *testing.T) {
 		out, data = t.TempDir(), t.TempDir()
 		section := fmt.Sprintf(`{"flow":1,"full":"echo full >> %[1]s/ran","everything":["lock"],"checks":{
 "quick":{"run":"echo quick >> %[1]s/ran; [ ! -e %[1]s/wrong ]","when":["change"]},
-"slow":{"run":"echo slow >> %[1]s/ran; while [ ! -e %[1]s/go ]; do sleep 0.02; done; [ ! -e %[1]s/bad ]","when":["change"],"after":"review"},
+"slow":{"run":"echo slow >> %[1]s/ran; while [ -d %[1]s ] && [ ! -e %[1]s/go ]; do sleep 0.02; done; [ ! -e %[1]s/bad ]","when":["change"],"after":"review"},
 "late":{"run":"echo late >> %[1]s/ran","when":["change"],"after":"review"}},
 "review":{"provider":"review","on":"close","require":"PASS"}}`, out)
 		dir = repo(t)
@@ -216,7 +217,12 @@ func TestChecksAfterTheReview(t *testing.T) {
 		}
 		syscall.Kill(r.Owner.PID, syscall.SIGKILL)
 		run = p.ask(t, "wait", dir, map[string]any{"run": run.ID})
-		if run.ExitCode == 0 || syscall.Kill(-r.Leader.PID, 0) == nil || len(entriesOf(filepath.Join(data, "running"))) != 0 {
+		if !strings.HasSuffix(run.Stderr, "The close was killed (signal 9, killed) before it ended, so it has no result. Start it again.") {
+			t.Errorf("said %q", run.Stderr)
+		}
+		// Killed, it stays in the list of processes until the system clears it.
+		eventually(t, "its check is gone", func() bool { return syscall.Kill(-r.Leader.PID, 0) != nil })
+		if run.ExitCode != 1 || len(entriesOf(filepath.Join(data, "running"))) != 0 {
 			t.Fatalf("%+v, records %v", run, entriesOf(filepath.Join(data, "running")))
 		}
 	})
@@ -279,6 +285,8 @@ func TestTheBoardNamesWhatWaits(t *testing.T) {
 		"some passed":     {`{"checks":[{"name":"quick","ok":true}],"waiting":["late","slow"]}`, 1, state{Is: "owed", Text: "Not run · late, slow", Title: "Passed 1 of 3. The rest run once the review passes."}},
 		"all wait":        {`{"checks":[],"waiting":["slow"]}`, 1, state{Is: "owed", Text: "Not run · slow", Title: "Passed 0 of 1. The rest run once the review passes."}},
 		"a quick failure": {`{"checks":[{"name":"quick","ok":false}],"waiting":["slow"]}`, 1, state{Is: "failed", Text: "Failed · quick"}},
+		"cut after it":    {`{"checks":[{"name":"quick","ok":true}],"waiting":["slow"],"review":{"id":"review_1","verdict":"PASS"}}`, 1, state{Is: "owed", Text: "Not run · slow", Title: "Passed 1 of 2. The rest were cut short after the review passed. Close again."}},
+		"after a FIX":     {`{"checks":[{"name":"quick","ok":true}],"waiting":["slow"],"review":{"id":"review_1","verdict":"FIX"}}`, 1, state{Is: "owed", Text: "Not run · slow", Title: "Passed 1 of 2. The rest run once the review passes."}},
 		"refused":         {`{"checks":[],"refused":"dirty"}`, 1, state{Is: "none", Text: "No checks ran"}},
 		"all ran":         {`{"checks":[{"name":"quick","ok":true},{"name":"slow","ok":true}]}`, 0, state{Is: "passed", Text: "Passed 2 of 2"}},
 	} {
@@ -288,14 +296,36 @@ func TestTheBoardNamesWhatWaits(t *testing.T) {
 	}
 }
 
-// In a terminal the second half of a close would read as a whole one.
+// In a terminal the second half of a close would read as a whole one, also when
+// somebody names their shell as the background process.
 func TestAfterReviewIsNotForATerminal(t *testing.T) {
 	exe, _ := os.Executable()
-	cmd := exec.Command(exe, "close", "--after-review")
-	cmd.Dir = branch(t, `{"flow":1,"checks":{"go":{"run":"false","when":["change"]}}}`, nil)
-	cmd.Env = append(os.Environ(), "FLOW_TEST_AS_CLI=1")
-	b, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(b), "only for Dev flow's background process") {
-		t.Fatalf("%v: %s", err, b)
+	dir := branch(t, `{"flow":1,"checks":{"go":{"run":"false","when":["change"]}}}`, nil)
+	for _, script := range []string{`"$0" close --after-review; exit $?`, `FLOW_SERVER_PID=$$ "$0" close --after-review; exit $?`} {
+		cmd := exec.Command("/bin/sh", "-c", script, exe)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "FLOW_TEST_AS_CLI=1")
+		b, err := cmd.CombinedOutput()
+		if err == nil || strings.Contains(string(b), "✓") || !strings.Contains(string(b), "only for Dev flow's background process") {
+			t.Fatalf("%s: %v: %s", script, err, b)
+		}
+	}
+}
+
+// The time limit of the full gate reaches its command, and no other check's.
+func TestTheFullGateHasItsTimeLimit(t *testing.T) {
+	unit := minute
+	minute = 300 * time.Millisecond
+	defer func() { minute = unit }()
+	for limit, want := range map[string]bool{`"fullTimeoutMin":1,`: true, "": false} {
+		dir := branch(t, `{"flow":1,`+limit+`"full":"sleep 1","checks":{"go":{"run":"sleep 1"}}}`, nil)
+		s, err := openSessionIn(dir, false, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := s.runChecks([]string{"full", "go"}, false, nil)
+		if len(got) != 2 || got[0].TimedOut != want || got[0].OK == want || !got[1].OK {
+			t.Errorf("%q: %+v", limit, got)
+		}
 	}
 }

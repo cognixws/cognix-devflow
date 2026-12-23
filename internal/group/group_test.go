@@ -74,7 +74,19 @@ func records(t *testing.T, folder string) []*Record {
 	return out
 }
 
-const forever = "while :; do sleep 0.05; done"
+// forever ends with the test's folder, so nothing of a test that failed stays.
+const forever = `while [ -d "$PWD" ]; do sleep 0.05; done`
+
+// pastDeadline ends like a deadline, but only once the test says so: a real one
+// can pass before a busy computer has started the command.
+type pastDeadline struct{ context.Context }
+
+func (c pastDeadline) Err() error {
+	if c.Context.Err() != nil {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
 
 // A stop ends everything the command started, and never reads as success.
 func TestStopEndsAllItStarted(t *testing.T) {
@@ -97,27 +109,29 @@ func TestStopEndsAllItStarted(t *testing.T) {
 				dir, folder := t.TempDir(), t.TempDir()
 				ctx, cancel := context.WithCancel(With(context.Background(), Life{Records: folder}))
 				want := context.Canceled
-				if deadline {
-					ctx, cancel = context.WithTimeout(ctx, 700*time.Millisecond)
-					want = context.DeadlineExceeded
-				}
 				defer cancel()
+				if deadline {
+					ctx, want = pastDeadline{ctx}, context.DeadlineExceeded
+				}
 				cmd := exec.Command("/bin/sh", "-c", tc.script)
 				cmd.Dir = dir
+				t.Cleanup(func() {
+					for _, pid := range lines(dir + "/pids") {
+						if n, _ := strconv.Atoi(pid); aliveID(pid) {
+							syscall.Kill(n, syscall.SIGKILL)
+						}
+					}
+				})
 				done := make(chan error, 1)
 				go func() { done <- Run(ctx, cmd) }()
 				eventually(t, "it starts", func() bool { return len(lines(dir+"/pids")) == tc.n && len(records(t, folder)) == 1 })
-				if !deadline {
-					cancel()
-				}
+				cancel()
 				if err := <-done; !errors.Is(err, want) {
 					t.Fatalf("answered %v", err)
 				}
 				for _, pid := range lines(dir + "/pids") {
 					if aliveID(pid) {
 						t.Errorf("%s is still there", pid)
-						n, _ := strconv.Atoi(pid)
-						syscall.Kill(n, syscall.SIGKILL)
 					}
 				}
 				if log := strings.Join(lines(dir+"/log"), " "); !deadline && log != tc.log || deadline && log != "" {

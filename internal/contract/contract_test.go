@@ -125,3 +125,30 @@ func TestFromProjectFileReadsTheFormerKey(t *testing.T) {
 		}
 	}
 }
+
+func TestFullTimeLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, section string
+		minutes       int
+		refused       string
+	}{
+		{"absent", `{"flow":1,"full":"x"}`, 45, ""},
+		{"zero, as for a check", `{"flow":1,"full":"x","fullTimeoutMin":0}`, 45, ""},
+		{"the least", `{"flow":1,"full":"x","fullTimeoutMin":1}`, 1, ""},
+		{"the most", `{"flow":1,"full":"x","fullTimeoutMin":240}`, 240, ""},
+		{"too long", `{"flow":1,"full":"x","fullTimeoutMin":241}`, 0, "fullTimeoutMin must be between 1 and 240"},
+		{"negative", `{"flow":1,"full":"x","fullTimeoutMin":-1}`, 0, "fullTimeoutMin must be between 1 and 240"},
+		{"with nothing to limit", `{"flow":1,"checks":{"go":{"run":"x"}},"fullTimeoutMin":60}`, 0, "this contract has no full command"},
+	} {
+		c, err := Parse([]byte(tc.section))
+		if tc.refused != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.refused) {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		if err != nil || (Check{TimeoutMin: c.FullTimeoutMin}).Limit() != tc.minutes {
+			t.Errorf("%s: %v %+v", tc.name, err, c)
+		}
+	}
+}

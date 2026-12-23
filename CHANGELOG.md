@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.25.0
+
+- A contract can give its full gate more time: `"fullTimeoutMin": 240` beside `full`, from 1 to 240 minutes. Without it the limit stays 45. Update Dev flow before you add the field, because earlier versions refuse it. The question that asks you to trust the contract names the new limit.
+- A Check or a Close that somebody or the kernel killed now says so, with the signal, instead of ending without a reason. So does the log of a check that was killed.
+- On the Board, a Close whose last checks were cut short after the review passed says to close again. It said that the checks were waiting for the review.
+- `flow close --after-review`, which only the background process uses, is refused in a terminal also when the terminal poses as that process.
+- A background process that finds another one took over its runs ends itself. It stayed, and refused everything it was asked.
+- The background process does not start on a filesystem without file locks, since 0.23.0. The README now says so.
+
 ## 0.24.0
 
 - Close can ask for the review before the slow checks. Mark them with `"after": "review"` in the contract: they run only after a PASS, so a FIX costs none of them. The full gate waits too once a check carries the mark. Update Dev flow before you add the field, because earlier versions refuse it, and trust the changed contract again.

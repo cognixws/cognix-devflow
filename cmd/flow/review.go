@@ -26,6 +26,8 @@ type closeReview struct {
 	Verdict  string `json:"verdict,omitempty"`
 }
 
+func (r *closeReview) passed() bool { return r.Verdict == "PASS" || r.Verdict == "owner waiver" }
+
 var checkID = regexp.MustCompile(`^review_[A-Za-z0-9]+$`)
 
 // The child runs local gates without a host credential. Even a green child

@@ -116,12 +116,15 @@ func TestAKilledCommandLeavesTheServiceUp(t *testing.T) {
 				t.Skipf("no service here: %v %s", err, b)
 			}
 			t.Cleanup(func() { exec.Command("systemctl", "--user", "stop", unit).Run() })
-			eventually(t, "the command is killed", func() bool { return len(lines(out+"/killed")) > 0 })
 			up := func() bool { return exec.Command("systemctl", "--user", "is-active", "--quiet", unit).Run() == nil }
+			eventually(t, "the command starts", func() bool { return len(lines(out+"/started")) > 0 })
 			if !apart {
+				// The service may be stopped before it can say that its command was
+				// killed. By itself it would stay for twice the time this waits.
 				eventually(t, "systemd stops the service", func() bool { return !up() })
 				return
 			}
+			eventually(t, "the command is killed", func() bool { return len(lines(out+"/killed")) > 0 })
 			time.Sleep(time.Second)
 			if !up() {
 				t.Fatal("the service stopped with the command")
@@ -137,8 +140,8 @@ func service(out string) {
 	if os.Getenv("GROUP_TEST_APART") != "" {
 		ctx = With(ctx, Life{Records: out + "/records"})
 	}
-	err := Run(ctx, exec.Command("/bin/sh", "-c", `cg=/sys/fs/cgroup$(sed 's/^0:://' /proc/self/cgroup)
-echo 0 > $cg/memory.swap.max; echo 40M > $cg/memory.max; x=$(head -c 200M /dev/zero | tr "\0" x)`))
+	err := Run(ctx, exec.Command("/bin/sh", "-c", `echo x > "$0/started"; cg=/sys/fs/cgroup$(sed 's/^0:://' /proc/self/cgroup)
+echo 0 > $cg/memory.swap.max; echo 40M > $cg/memory.max; x=$(head -c 200M /dev/zero | tr "\0" x)`, out))
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.Sys().(syscall.WaitStatus).Signal() == syscall.SIGKILL {
 		os.WriteFile(out+"/killed", []byte("x"), 0o600)

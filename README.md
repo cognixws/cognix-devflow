@@ -9,7 +9,7 @@ The engine never calls `go`, `npm` or `pytest` on its own: your project says
 which commands are its checks and which paths make each one run. Everything
 else is the same for every repository.
 
-Status: **0.24.0** — the `flow` engine, the agent side (tools for the eight
+Status: **0.25.0** — the `flow` engine, the agent side (tools for the eight
 agent CLIs, craft skills, the background process), the independent review and the **Dev flow**
 workspace page (Board, Queue, Checks, Activity), with "Set up with an agent" for a
 repository that has no contract yet, and **git protection** per clone
@@ -203,7 +203,7 @@ summary’s size limit. Dedupe records survive a Dev flow restart.
 | API 30 or later and missing, different or repeated marker | 403 before workspace lookup or action |
 | Host identity request fails | 502 before the action |
 
-Dev flow 0.24.0 requires host API 40 or later. The **Check**, **Close**,
+Dev flow 0.25.0 requires host API 40 or later. The **Check**, **Close**,
 **Land** and **Wait** agent tools send a one-use caller proof to the
 background process. The daemon verifies it and returns the agent,
 workspace, checkout, tool and arguments. Wait returns `not found` for
@@ -347,7 +347,7 @@ so **wait** with that ID still answers.
 |---|---|
 | Queued | It keeps its place, ahead of every Check and Close asked for later. |
 | Checks running | The check that was running is stopped and runs again. Checks that passed are not repeated if all your work is committed. With uncommitted files, or a Check asked for with `--fresh`, they all run again. |
-| Generated files being written | Their commands run again, from the start. If somebody changed one of the files meanwhile, Close leaves them alone, says that there are uncommitted files and ends. |
+| Generated files being written | Their commands run again, from the start. If somebody changed one of the files meanwhile, Close leaves them alone, says that there are uncommitted files and ends. If the background process and the Close were both killed at that moment, nobody noted what the files looked like: their commands run again, also over a change made since. |
 | Review being requested | COGNIX[WS] can take up to 50 seconds to answer the request, and Close cannot tell whether that review started. It asks again. If the first review is running, COGNIX[WS] refuses the second one (host 409) and Close ends incomplete. Wait for the first one to end, then close again, which asks for a new review. One that was recorded but never started ends by itself after 20 minutes. |
 | Review running, or finished meanwhile | Close reads that same review. It asks for no second one and uses no other attempt. |
 | Checks after the review running | Close reads the same PASS, and the check that was running runs again. |
@@ -372,8 +372,10 @@ group to look at.
 
 One background process serves a data folder. A second one waits 8 seconds for
 the first to end. If it does not, the second one changes nothing, says which
-process to stop and ends. The background process ends by itself when COGNIX[WS]
-is gone. A land command whose record cannot be written, for example on a full
+process to stop and ends. This needs a filesystem with file locks: on one
+without them, as some network folders are, the background process does not start
+and says why. The background process ends by itself when COGNIX[WS] is gone, or
+when it finds that another one took over its runs. A land command whose record cannot be written, for example on a full
 disk, is not started, and the Land says why.
 
 If COGNIX[WS] stops answering while the background process keeps running,
@@ -422,8 +424,9 @@ Add a section to `.picode.json` at the root of your repository:
 | `checks.<name>.junit` | Optional JUnit XML report (glob): failing tests are named, a test that passes on the retry is recorded as flaky |
 | `checks.<name>.only` | `"full"`: runs only with the full gate |
 | `checks.<name>.after` | `"review"`: in a Close that requires a review, runs only once it passed. Without `review` it changes nothing |
-| `checks.<name>.timeoutMin` | Default 45 |
+| `checks.<name>.timeoutMin` | How many minutes the check has, 1 to 240 (default 45). Out of time, it is killed and does not pass |
 | `full` | The full gate's command; without it the full gate is every check. With it, no check can be named `full` |
+| `fullTimeoutMin` | How many minutes the `full` command has, 1 to 240 (default 45). Only beside `full`. Dev flow 0.24 and earlier refuse a contract that has it |
 | `everything` | Paths whose change runs the full gate (lock files, the build file, this contract) |
 | `rules` | `when` + `need` (touching these needs one of those; owed before landing) or `refuse` + `unless` (these may not be committed); `why` is the sentence shown |
 | `generated` | A command whose output files must be committed |

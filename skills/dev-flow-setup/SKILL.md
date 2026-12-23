@@ -55,7 +55,8 @@ Add (or extend) `.picode.json` at the repository root:
   crosses a `/`. A path no check covers runs the full gate, so cover the
   source folders.
 - `full` is the command the CI runs, if there is one; without it the full
-  gate is every check.
+  gate is every check. It has 45 minutes; if it needs more, say how many in
+  `fullTimeoutMin` (up to 240).
 - With `review` set, mark the checks that take minutes with
   `"after": "review"`: Close runs them only once the review passed. Leave
   format, compile and lint checks unmarked, so that no review is spent on

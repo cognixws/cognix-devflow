@@ -27,6 +27,7 @@ import (
 	"github.com/cognixws/cognix-devflow/internal/childenv"
 	"github.com/cognixws/cognix-devflow/internal/group"
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
+	"github.com/cognixws/cognix-devflow/internal/runner"
 )
 
 // Run is one long command the background process ran for an agent or a
@@ -142,12 +143,27 @@ func cmdServe(args []string, stdout io.Writer) error {
 	srv := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
 	go s.settle()
 	s.goOn(cut)
-	go func() { <-ctx.Done(); s.stopRuns(); srv.Close() }()
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-s.life.Done(): // see errTookOver
+		}
+		s.stopRuns()
+		srv.Close()
+	}()
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	if ctx.Err() == nil {
+		return errTookOver
+	}
 	return nil
 }
+
+// errTookOver ends a process that finds another start has taken the commands it
+// runs. The lock on the data folder prevents that, unless somebody removed its
+// file. This process accepts no result any more, so it must not stay and answer.
+var errTookOver = errors.New("Another start took over this data folder, so this process ends.")
 
 // routes are the calls the daemon and the agents' tools make to the process.
 func (s *server) routes() http.Handler {
@@ -491,6 +507,10 @@ func (s *server) runCommand(finished *Run, request startReq) {
 			cmd.Env = slices.Clone(env)
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			finished.cut, err = s.runChild(cmd)
+			if sig := runner.Killed(err); sig != "" {
+				// It left no result, and nothing it printed says why.
+				fmt.Fprintf(&stderr, "\nThe %s was killed (%s) before it ended, so it has no result. Start it again.", finished.Kind, sig)
+			}
 			return err
 		}
 		if err = child(args...); finished.cut {
@@ -504,7 +524,7 @@ func (s *server) runCommand(finished *Run, request startReq) {
 		case errors.As(err, &landExit):
 			finished.ExitCode = landExit.code
 		case errors.As(err, &childExit):
-			finished.ExitCode = childExit.ExitCode()
+			finished.ExitCode = max(1, childExit.ExitCode()) // -1 when it was killed
 		default:
 			finished.ExitCode = 1
 			if stderr.Len() == 0 {

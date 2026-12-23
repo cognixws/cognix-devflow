@@ -251,8 +251,9 @@ func cmdClose(args []string, w io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *reviewed && os.Getenv(serverPID) != strconv.Itoa(os.Getppid()) {
-		// Alone it is half a close, and would read as a whole one.
+	if *reviewed && (!*asJSON || os.Getenv(serverPID) != strconv.Itoa(os.Getppid())) {
+		// Alone it is half a close, and would read as a whole one. As text it
+		// always would.
 		return errors.New("--after-review is only for Dev flow's background process, once the review passed. Run flow close.")
 	}
 	ctx, release := commandLife()

@@ -107,11 +107,14 @@ func (s *session) slug() string {
 // command resolves a check name ("full" included) to its command line.
 func (s *session) command(name string) (contract.Check, bool) {
 	if name == "full" && s.c.Full != "" {
-		return contract.Check{Run: s.c.Full}, true
+		return contract.Check{Run: s.c.Full, TimeoutMin: s.c.FullTimeoutMin}, true
 	}
 	ch, ok := s.c.Checks[name]
 	return ch, ok
 }
+
+// minute is the unit of a check's time limit. It is a variable for the tests.
+var minute = time.Minute
 
 type checkOut struct {
 	runner.Result
@@ -180,14 +183,10 @@ func (s *session) runChecks(names []string, allowReuse bool, changed []string) [
 				return append(out, checkOut{Result: runner.Result{Name: name, Tail: err.Error()}})
 			}
 		}
-		timeout := 45 * time.Minute
-		if ch.TimeoutMin > 0 {
-			timeout = time.Duration(ch.TimeoutMin) * time.Minute
-		}
 		res := runner.Run(s.ctx, runner.Spec{
 			Name: name, Command: cmdline, Dir: s.repo.Root, ObserveCheckout: s.observeCheckout,
 			LogPath: filepath.Join(runDir, name+".log"),
-			JUnit:   ch.JUnit, Timeout: timeout, Quarantine: quar,
+			JUnit:   ch.JUnit, Timeout: time.Duration(ch.Limit()) * minute, Quarantine: quar,
 			Env: []string{"FLOW_BASE=" + s.base, "FLOW_HEAD=" + s.head, "FLOW_CHANGED_FILE=" + filepath.Join(runDir, "changed.txt")},
 		})
 		s.observeCheckout()

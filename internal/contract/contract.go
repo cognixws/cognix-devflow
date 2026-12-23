@@ -6,6 +6,7 @@ package contract
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -46,6 +47,9 @@ type Check struct {
 	After      string   `json:"after,omitempty"` // "review": in a Close, only once the review passed
 	TimeoutMin int      `json:"timeoutMin,omitempty"`
 }
+
+// Limit is how many minutes the check has.
+func (c Check) Limit() int { return cmp.Or(c.TimeoutMin, 45) }
 
 // FullOnly reports whether the check runs only with the full gate.
 func (c Check) FullOnly() bool { return c.Only == "full" }
@@ -159,20 +163,21 @@ func (r *Review) UnmarshalJSON(b []byte) error {
 
 // Contract is the parsed section.
 type Contract struct {
-	Flow         int              `json:"flow"`
-	Main         string           `json:"main,omitempty"`
-	Checks       map[string]Check `json:"checks,omitempty"`
-	Full         string           `json:"full,omitempty"`
-	Everything   []string         `json:"everything,omitempty"`
-	Rules        []Rule           `json:"rules,omitempty"`
-	Generated    []Generated      `json:"generated,omitempty"`
-	Docs         Docs             `json:"docs,omitempty"`
-	Modules      []string         `json:"modules,omitempty"`
-	Review       Review           `json:"review,omitempty"`
-	Worktrees    string           `json:"worktrees,omitempty"`
-	BranchPrefix string           `json:"branchPrefix,omitempty"`
-	NoteMaxLines int              `json:"noteMaxLines,omitempty"`
-	Quarantine   string           `json:"quarantine,omitempty"`
+	Flow           int              `json:"flow"`
+	Main           string           `json:"main,omitempty"`
+	Checks         map[string]Check `json:"checks,omitempty"`
+	Full           string           `json:"full,omitempty"`
+	FullTimeoutMin int              `json:"fullTimeoutMin,omitempty"` // absent or 0: 45
+	Everything     []string         `json:"everything,omitempty"`
+	Rules          []Rule           `json:"rules,omitempty"`
+	Generated      []Generated      `json:"generated,omitempty"`
+	Docs           Docs             `json:"docs,omitempty"`
+	Modules        []string         `json:"modules,omitempty"`
+	Review         Review           `json:"review,omitempty"`
+	Worktrees      string           `json:"worktrees,omitempty"`
+	BranchPrefix   string           `json:"branchPrefix,omitempty"`
+	NoteMaxLines   int              `json:"noteMaxLines,omitempty"`
+	Quarantine     string           `json:"quarantine,omitempty"`
 	// Land selects the landing mode (or holds a legacy command).
 	LandSetting json.RawMessage `json:"land,omitempty"`
 	Land        string          `json:"landCommand,omitempty"`
@@ -439,6 +444,12 @@ func (c *Contract) validate() error {
 	}
 	if c.Full != "" && !oneLine(c.Full) {
 		return errors.New("full must be one line")
+	}
+	if c.FullTimeoutMin < 0 || c.FullTimeoutMin > 240 {
+		return errors.New("fullTimeoutMin must be between 1 and 240")
+	}
+	if c.FullTimeoutMin != 0 && c.Full == "" {
+		return errors.New("fullTimeoutMin is the time limit of the full command, and this contract has no full command")
 	}
 	if err := globs("everything", c.Everything); err != nil {
 		return err
