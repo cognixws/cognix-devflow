@@ -234,6 +234,7 @@
                   "type": "string",
                   "enum": [
                     "quality-gate",
+                    "independent-review",
                     "handoff-note",
                     "decision-record",
                     "decision-table",
@@ -328,6 +329,7 @@
     ],
     "skills": [
       "skills/quality-gate",
+      "skills/independent-review",
       "skills/handoff-note",
       "skills/decision-record",
       "skills/decision-table",

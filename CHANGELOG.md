@@ -5,6 +5,7 @@
 - Two new skills for any project: `navigation-review` (routes, Back, dialogs, links between sections) and `render-perf` (lists, feeds, chats and streams, measured before and after).
 - `ui-review` now covers a whole screen change: how much text each kind of surface takes, a card for the sentences, the full list of slop to refuse, a before and after comparison read by a fresh reader, and what to do without COGNIX[WS]'s page audit. Its verdict lines go in the reply and the commit message when the project keeps no handoff notes.
 - `quality-gate` names the skill for each kind of interface change and fails when one was skipped.
+- The brief for a review by hand moved from `quality-gate` to a skill of its own, `independent-review`, with the same text. Only a project whose contract has no `review` needs it.
 - A project can add its own commands and components to a Dev flow skill with a skill of its own that names the one it adds to.
 
 ## 0.25.0
