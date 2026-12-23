@@ -226,6 +226,14 @@ func describeTrustChanges(old, current *contract.Contract) string {
 		if existed && exists {
 			before.Run, before.Affected = "", ""
 			after.Run, after.Affected = "", ""
+			if before.After != after.After {
+				when := "before the review"
+				if after.After != "" {
+					when = "only after the review passed"
+				}
+				changes = append(changes, label+" will run "+when+" in a Close.")
+				before.After = after.After
+			}
 			if !reflect.DeepEqual(before, after) {
 				changes = append(changes, label+" also has changes to its check settings.")
 			}

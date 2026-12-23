@@ -280,7 +280,24 @@ another extension's Git review, put its ID there.
 Each attempt can use model quota. The person can start Close on the Board
 for a worktree with one builder. The agent's Close tool uses its own
 checkout. After 40 seconds, use **wait** with the returned Dev flow run ID.
-Starting a new close can use another review attempt.
+A close of a commit that already has its PASS reads that PASS again. A close
+of a new commit asks for a new review.
+
+To have the review before the slow checks, mark them with
+`"after": "review"`:
+
+```json
+"checks": {
+  "vet": {"run": "go vet ./...", "when": ["**/*.go"]},
+  "test": {"run": "go test ./...", "when": ["**/*.go"], "after": "review"}
+}
+```
+
+Close then runs `vet` and the project's rules, asks for the review, and runs
+`test` only after a PASS. A FIX costs no slow check. Once one check carries the
+mark, the full gate's command waits too, and all the checks that do not wait
+run before it. **Check** and Land ignore the mark. Dev flow 0.23 and earlier
+refuse a contract that has it, so update Dev flow first.
 
 | Situation | Result |
 |---|---|
@@ -294,6 +311,8 @@ Starting a new close can use another review attempt.
 | The reviewer cannot start | Close stays incomplete with the host's reason. |
 | Review running | Dev flow reads the assigned check from COGNIX[WS] until it finishes or the deadline expires. |
 | PASS for the same provider, review ID, Git branch, base and HEAD | Close succeeds after rechecking the trusted project, builder and clean checkout. |
+| Checks marked `"after": "review"` | They run after the PASS. Close then rechecks the trusted project, builder and clean checkout once more. |
+| One of these checks fails | Close fails. The PASS stays valid for this commit: close again and only what failed runs, with no new review. A fix is a new commit and gets a new review. |
 | P3 alone with full coverage | The builder receives the notes. Close passes unless the project also blocks P3. |
 | The host reports no target rubric | Close and the Board show “no target rubric”. The review verdict still applies. |
 | A stacked change inherits the review limit | The refusal names the branch with the owner decision. |
@@ -329,6 +348,7 @@ so **wait** with that ID still answers.
 | Generated files being written | Their commands run again, from the start. If somebody changed one of the files meanwhile, Close leaves them alone, says that there are uncommitted files and ends. |
 | Review being requested | COGNIX[WS] can take up to 50 seconds to answer the request, and Close cannot tell whether that review started. It asks again. If the first review is running, COGNIX[WS] refuses the second one (host 409) and Close ends incomplete. Wait for the first one to end, then close again, which asks for a new review. One that was recorded but never started ends by itself after 20 minutes. |
 | Review running, or finished meanwhile | Close reads that same review. It asks for no second one and uses no other attempt. |
+| Checks after the review running | Close reads the same PASS, and the check that was running runs again. |
 | The branch has a new commit | Close checks the new commit and asks for its review. If the review of the earlier commit is still running, COGNIX[WS] refuses that request and Close ends incomplete. Close again when it has ended. |
 | The trusted contract changed | Close stays incomplete. Close again. |
 | A Land, queued or running | It ends as interrupted, and its checks stop. A land command that had started is left to finish, because it may be changing the main branch. Look at the main branch before you land again. A new Land waits for that command to end, for up to 2 minutes. |
@@ -398,6 +418,7 @@ Add a section to `.picode.json` at the root of your repository:
 | `checks.<name>.affected` | Optional command reading changed paths on stdin; its output replaces `{affected}` in `run`. `@go-importers` is built in: the changed Go packages and every package of the module that imports them (tests included); nothing resolved leaves `{affected}` empty |
 | `checks.<name>.junit` | Optional JUnit XML report (glob): failing tests are named, a test that passes on the retry is recorded as flaky |
 | `checks.<name>.only` | `"full"`: runs only with the full gate |
+| `checks.<name>.after` | `"review"`: in a Close that requires a review, runs only once it passed. Without `review` it changes nothing |
 | `checks.<name>.timeoutMin` | Default 45 |
 | `full` | The full gate's command; without it the full gate is every check |
 | `everything` | Paths whose change runs the full gate (lock files, the build file, this contract) |

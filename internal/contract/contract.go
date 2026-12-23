@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -42,11 +43,40 @@ type Check struct {
 	Affected   string   `json:"affected,omitempty"`
 	JUnit      string   `json:"junit,omitempty"`
 	Only       string   `json:"only,omitempty"`
+	After      string   `json:"after,omitempty"` // "review": in a Close, only once the review passed
 	TimeoutMin int      `json:"timeoutMin,omitempty"`
 }
 
 // FullOnly reports whether the check runs only with the full gate.
 func (c Check) FullOnly() bool { return c.Only == "full" }
+
+// Phases splits what a Close runs around its review: first what the reviewer
+// should not have to find, then the checks marked "after": "review". The full
+// gate's command holds all of them, so it waits too, and the checks that do
+// not wait run on their own before. With no review or no such mark, everything
+// runs first.
+func (c *Contract) Phases(selected []string) (first, rest []string) {
+	waits := func(name string) bool { return c.Checks[name].After == "review" }
+	if c.Review.Provider == "" || !slices.ContainsFunc(c.CheckNames(), waits) {
+		return selected, nil
+	}
+	for _, name := range selected {
+		switch {
+		case name == "full" && c.Full != "":
+			rest = append(rest, name)
+			for _, n := range c.CheckNames() {
+				if !waits(n) && !c.Checks[n].FullOnly() {
+					first = append(first, n)
+				}
+			}
+		case waits(name):
+			rest = append(rest, name)
+		default:
+			first = append(first, name)
+		}
+	}
+	return first, rest
+}
 
 // Rule is either "touching When needs one of Need" or "Refuse these paths
 // unless they match Unless". Why is the sentence a refusal shows.
@@ -373,6 +403,9 @@ func (c *Contract) validate() error {
 		}
 		if ch.Only != "" && ch.Only != "full" {
 			return fmt.Errorf("checks.%s.only must be \"full\" or absent", name)
+		}
+		if ch.After != "" && ch.After != "review" {
+			return fmt.Errorf("checks.%s.after must be \"review\" or absent", name)
 		}
 		if ch.Affected != "" && !oneLine(ch.Affected) {
 			return fmt.Errorf("checks.%s.affected must be one line", name)

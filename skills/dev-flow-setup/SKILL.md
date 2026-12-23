@@ -56,6 +56,10 @@ Add (or extend) `.picode.json` at the repository root:
   source folders.
 - `full` is the command the CI runs, if there is one; without it the full
   gate is every check.
+- With `review` set, mark the checks that take minutes with
+  `"after": "review"`: Close runs them only once the review passed. Leave
+  format, compile and lint checks unmarked, so that no review is spent on
+  code that does not build.
 - `everything`: lock files, the build file, `.picode.json` itself.
 - Add `rules` only for what the project's own docs already demand.
 - Add `land` only when the project already lands with a command of its own,

@@ -360,7 +360,7 @@ func TestReviewPolicyChange(t *testing.T) {
 			t.Setenv("PICODE_URL", host.URL)
 			t.Setenv("PICODE_EXT_TOKEN", "test")
 			run := Run{Kind: "close", Workspace: "w1", Result: json.RawMessage(`{"ok":true}`)}
-			(&server{}).checkReview(&run, startReq{admitted: &tc.admit}, tc.before)
+			(&server{}).checkReview(&run, startReq{admitted: &tc.admit}, tc.before, nil)
 			if (run.ExitCode == 0) != tc.ok {
 				t.Fatalf("close %+v", run)
 			}

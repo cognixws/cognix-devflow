@@ -451,6 +451,7 @@ func (s *server) runCommand(finished *Run, request startReq) {
 	}
 	args := append([]string{"--json"}, finished.Args...)
 	var stdout, stderr bytes.Buffer
+	var child func(args ...string) error // runs a check or close command
 	var err error
 	project, err := s.waitProject(finished.Workspace)
 	if err != nil {
@@ -465,21 +466,28 @@ func (s *server) runCommand(finished *Run, request startReq) {
 			return
 		}
 	} else {
-		cmd := exec.Command(s.exe, append([]string{finished.Kind}, args...)...)
-		cmd.Dir = finished.WorkDir
-		cmd.Env = childenv.Flow()
+		env := childenv.Flow()
 		if finished.Kind == "close" {
-			cmd.Env = append(cmd.Env, generatingMark+"="+s.generatingPath(finished.ID))
+			env = append(env, generatingMark+"="+s.generatingPath(finished.ID))
 			marker, err := closeMarker()
 			if err != nil {
 				finished.ExitCode, finished.Stderr = 1, "Cannot mark active close: "+err.Error()
 				return
 			}
 			defer removeMarker(marker)
-			cmd.Env = append(cmd.Env, "PICODE_CLOSE_MARKER="+filepath.Base(marker.Name()))
+			env = append(env, "PICODE_CLOSE_MARKER="+filepath.Base(marker.Name()))
 		}
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		if finished.cut, err = s.runChild(cmd); finished.cut {
+		child = func(args ...string) (err error) {
+			stdout.Reset()
+			stderr.Reset()
+			cmd := exec.Command(s.exe, append([]string{finished.Kind}, args...)...)
+			cmd.Dir = finished.WorkDir
+			cmd.Env = slices.Clone(env)
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			finished.cut, err = s.runChild(cmd)
+			return err
+		}
+		if err = child(args...); finished.cut {
 			return
 		}
 	}
@@ -503,7 +511,10 @@ func (s *server) runCommand(finished *Run, request startReq) {
 	}
 	finished.Stderr = strings.Join(lastLines(strings.TrimSpace(stderr.String()), 20), "\n")
 	if finished.Kind == "close" && (finished.ExitCode == 0 || finished.ExitCode == reviewPending) {
-		s.checkReview(finished, request, project)
+		s.checkReview(finished, request, project, func(out *closeOut) error {
+			err := child("--json", "--after-review")
+			return finished.afterReview(out, stdout.Bytes(), stderr.String(), err)
+		})
 	}
 }
 

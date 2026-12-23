@@ -21,6 +21,7 @@ type closeReview struct {
 	Note     string `json:"note,omitempty"`
 	BlockP3  bool   `json:"blockP3,omitempty"`
 	Provider string `json:"provider"`
+	Builder  string `json:"builder,omitempty"`
 	ID       string `json:"id,omitempty"`
 	Verdict  string `json:"verdict,omitempty"`
 }
@@ -28,8 +29,9 @@ type closeReview struct {
 var checkID = regexp.MustCompile(`^review_[A-Za-z0-9]+$`)
 
 // The child runs local gates without a host credential. Even a green child
-// cannot remove a review required by the trusted workspace.
-func (s *server) checkReview(run *Run, req startReq, project hostapi.Project) {
+// cannot remove a review required by the trusted workspace. rest runs the
+// checks that wait for the review.
+func (s *server) checkReview(run *Run, req startReq, project hostapi.Project, rest func(*closeOut) error) {
 	var out closeOut
 	var policy *contract.Contract
 	var err error
@@ -56,8 +58,11 @@ func (s *server) checkReview(run *Run, req startReq, project hostapi.Project) {
 		if !project.Trusted || policy == nil || policy.Review.Provider == "" || run.ExitCode != reviewPending || out.Review == nil || out.Review.Provider != policy.Review.Provider {
 			err = errors.New("Review settings differ from the trusted workspace. Check the project in Settings › Scripts.")
 		} else {
-			err = s.awaitReview(run, req, project, policy, &out)
+			err = s.awaitReview(run, req, project, policy, &out, rest)
 		}
+	}
+	if run.cut {
+		return // stopped after the review: the next start reads it again
 	}
 	out.Refused = ""
 	out.OK = err == nil
@@ -69,6 +74,9 @@ func (s *server) checkReview(run *Run, req startReq, project hostapi.Project) {
 		if errors.Is(err, hostapi.ErrAttempts) {
 			out.Next = "Wait for the owner’s Inbox decision."
 		}
+	case !allOK(out.Checks):
+		run.ExitCode, out.OK = 1, false
+		out.Next = "The review stays valid for this commit. If the change is not at fault, close again: only what failed runs. A fix is a new commit and gets a new review."
 	case countLevel(out.Findings, validate.Owed) > 0:
 		run.ExitCode = 0
 		out.Next = "write what is owed (below), commit, then land"
@@ -79,7 +87,7 @@ func (s *server) checkReview(run *Run, req startReq, project hostapi.Project) {
 	run.Result, _ = json.Marshal(out)
 }
 
-func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, policy *contract.Contract, out *closeOut) error {
+func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, policy *contract.Contract, out *closeOut, rest func(*closeOut) error) error {
 	host := hostapi.FromEnv().Patient()
 	if host == nil || run.Workspace == "" || !req.person && (req.RequestID == "" || req.Agent == "") {
 		return errors.New("Use the Close tool or the Dev flow page in COGNIX[WS] to request review.")
@@ -116,7 +124,22 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 	matches := func(record hostapi.CheckRun) bool {
 		return record.BlockP3 == bool(policy.Review.BlockOn) && record.ID == start.ID && record.Provider == provider && record.Revision == out.Head && record.Subject.Kind == "git" && record.Subject.Ref == out.Branch && record.Subject.Version == out.Base+".."+out.Head
 	}
-	if before := run.waitsFor(provider, out.Base, out.Head, bool(policy.Review.BlockOn)); before != nil {
+	before := run.waitsFor(provider, out.Base, out.Head, bool(policy.Review.BlockOn))
+	if before == nil {
+		// An earlier close of this same commit can have had its PASS and then
+		// failed in a check. Only the app's record can say so again.
+		if before = s.passed(run, provider, builder, out, bool(policy.Review.BlockOn)); before != nil {
+			start.ID = before.ID
+			record, err := host.ReadCheck(context.Background(), provider, before.ID)
+			if errors.Is(err, hostapi.ErrAway) {
+				return err
+			}
+			if err != nil || !matches(record) || record.State != "done" || record.Verdict != "PASS" {
+				before = nil
+			}
+		}
+	}
+	if before != nil {
 		// Asked for before a restart. The app refuses a second request while
 		// that review runs, and one that ended still holds its verdict.
 		if before.Builder != builder {
@@ -136,7 +159,7 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 		}
 		s.asked(run, askedReview{ID: start.ID, Provider: provider, Builder: builder, Base: out.Base, Head: out.Head, BlockP3: bool(policy.Review.BlockOn)})
 	}
-	out.Review.ID = start.ID
+	out.Review.ID, out.Review.Builder = start.ID, builder
 	out.Review.BlockP3 = bool(policy.Review.BlockOn)
 	// Always read the record, even when the start response included a verdict.
 	ctx, cancel := context.WithTimeout(context.Background(), 21*time.Minute)
@@ -153,18 +176,29 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 			return hostapi.ErrAttempts
 		}
 		if record.State == "done" && record.Verdict == "PASS" || record.OwnerWaiver && record.State != "running" {
-			now, err := verify()
-			if err != nil {
+			same := func() error {
+				now, err := verify()
+				if err == nil && now != builder {
+					err = errors.New("The builder changed during review.")
+				}
 				return err
 			}
-			if now != builder {
-				return errors.New("The builder changed during review.")
+			if err := same(); err != nil {
+				return err
 			}
 			out.Review.Verdict = "PASS"
 			if record.OwnerWaiver {
 				out.Review.Verdict = "owner waiver"
 			}
-			return nil
+			if len(out.Waiting) == 0 {
+				return nil
+			}
+			// These checks can take long. What the review passed must still be
+			// what is there when they end.
+			if err := rest(out); err != nil {
+				return err
+			}
+			return same()
 		}
 		if record.State != "running" || record.Verdict != "" {
 			if record.State == "done" && (record.Verdict == "FIX" || record.Verdict == "FAIL") {
@@ -179,6 +213,47 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 		case <-time.After(2 * time.Second):
 		}
 	}
+}
+
+// passed is the review that passed this same commit for this same builder in an
+// earlier close. Reading it again costs no attempt.
+func (s *server) passed(run *Run, provider, builder string, now *closeOut, blockP3 bool) (found *askedReview) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var at time.Time
+	for _, r := range s.runs {
+		var out closeOut
+		if r.Kind != "close" || r.State != "done" || r.Workspace != run.Workspace || r.Branch != run.Branch || r.StartedAt.Before(at) || json.Unmarshal(r.Result, &out) != nil {
+			continue
+		}
+		if p := out.Review; p != nil && p.Verdict == "PASS" && p.Provider == provider && p.Builder == builder && p.BlockP3 == blockP3 && out.Base == now.Base && out.Head == now.Head && checkID.MatchString(p.ID) {
+			found, at = &askedReview{ID: p.ID, Provider: provider, Builder: builder, Base: out.Base, Head: out.Head, BlockP3: blockP3}, r.StartedAt
+		}
+	}
+	return found
+}
+
+// afterReview adds to a close the checks that waited for its review; err is how
+// their command ended. One that failed is in the result, and is not an error.
+func (run *Run) afterReview(out *closeOut, stdout []byte, stderr string, err error) error {
+	if run.cut {
+		return errStopped
+	}
+	var late closeOut
+	switch {
+	case json.Unmarshal(stdout, &late) != nil:
+		run.Stderr = strings.Join(lastLines(strings.TrimSpace(stderr), 20), "\n")
+		if err != nil && run.Stderr == "" {
+			run.Stderr = err.Error()
+		}
+		return errors.New("Could not read the result of the checks after the review. Close again.")
+	case late.Refused != "" || late.Head != out.Head || late.Base != out.Base:
+		return errors.New("The checkout changed after the review passed. Verify your changes and close again.")
+	case len(late.Checks) == 0:
+		return errors.New("The checks that wait for the review did not run. Close again.")
+	}
+	out.Checks, out.Waiting = append(out.Checks, late.Checks...), nil
+	return nil
 }
 
 // providerRefusal says why the extension the contract names does not answer

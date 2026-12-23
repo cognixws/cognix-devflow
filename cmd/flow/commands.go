@@ -235,6 +235,7 @@ type closeOut struct {
 	ChangedFiles  []string           `json:"changedFiles"`
 	Selection     scope.Selection    `json:"selection"`
 	Checks        []checkOut         `json:"checks"`
+	Waiting       []string           `json:"waiting,omitempty"` // checks not run: they wait for the review
 	Findings      []validate.Finding `json:"findings"`
 	TopicsTouched []string           `json:"topicsTouched"`
 	Next          string             `json:"next"`
@@ -244,6 +245,7 @@ func cmdClose(args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("close", flag.ContinueOnError)
 	strict := fs.Bool("strict", false, "owed documents fail the close (used before landing)")
 	asJSON := fs.Bool("json", false, "machine output")
+	reviewed := fs.Bool("after-review", false, "run only the checks that wait for the review (the background process asks for it)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -291,7 +293,11 @@ func cmdClose(args []string, w io.Writer) error {
 		return finishClose(w, out, *asJSON, 1)
 	}
 	out.Commits, _ = s.repo.Log(s.base, s.head)
-	out.Checks = s.runChecks(s.selected.Checks, true, s.changed)
+	first, rest := s.c.Phases(s.selected.Checks)
+	if *reviewed {
+		first, rest = rest, nil
+	}
+	out.Checks = s.runChecks(first, true, s.changed)
 	if ctx.Err() != nil {
 		return errStopped
 	}
@@ -300,6 +306,14 @@ func cmdClose(args []string, w io.Writer) error {
 		out.Next = out.Refused
 		return finishClose(w, out, *asJSON, 1)
 	}
+	if *reviewed {
+		// The rest of this close was settled before the review, on this commit.
+		code := 1
+		if out.OK = allOK(out.Checks); out.OK {
+			code = 0
+		}
+		return finishClose(w, out, *asJSON, code)
+	}
 	findings, err := s.findings(true)
 	if ctx.Err() != nil {
 		return errStopped
@@ -307,6 +321,7 @@ func cmdClose(args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	out.Waiting = rest
 	out.Findings = sortedFindings(nonNilF(findings))
 	topics := strings.TrimSuffix(s.c.Docs.Topics, "/") + "/"
 	for _, p := range s.changed {
@@ -350,6 +365,9 @@ func finishClose(w io.Writer, out closeOut, asJSON bool, code int) error {
 			fmt.Fprintf(w, "✗ %s\n", out.Refused)
 		} else {
 			printChecks(w, out.Checks)
+			if len(out.Waiting) > 0 {
+				fmt.Fprintf(w, "· %-12s not run: waits for the review to pass\n", strings.Join(out.Waiting, ", "))
+			}
 			if out.Review != nil && out.Review.ID != "" {
 				fmt.Fprintf(w, "Review %s · %s · %s\n", out.Review.ID, out.Review.Verdict, short(out.Head))
 				if out.Review.Note != "" {
