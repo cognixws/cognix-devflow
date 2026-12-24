@@ -61,6 +61,9 @@ Add (or extend) `.picode.json` at the repository root:
   `"after": "review"`: Close runs them only once the review passed. Leave
   format, compile and lint checks unmarked, so that no review is spent on
   code that does not build.
+- `waitLine` only if the project's own commands line up for heavy work and
+  print a line while they wait: the words that line always has. Leave it out
+  otherwise.
 - `everything`: lock files, the build file, `.picode.json` itself.
 - Add `rules` only for what the project's own docs already demand.
 - Add `land` only when the project already lands with a command of its own,

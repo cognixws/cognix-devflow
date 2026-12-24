@@ -168,6 +168,7 @@ type Contract struct {
 	Checks         map[string]Check `json:"checks,omitempty"`
 	Full           string           `json:"full,omitempty"`
 	FullTimeoutMin int              `json:"fullTimeoutMin,omitempty"` // absent or 0: 45
+	WaitLine       string           `json:"waitLine,omitempty"`       // in the last line of a check that only waits in the project's own line
 	Everything     []string         `json:"everything,omitempty"`
 	Rules          []Rule           `json:"rules,omitempty"`
 	Generated      []Generated      `json:"generated,omitempty"`
@@ -450,6 +451,9 @@ func (c *Contract) validate() error {
 	}
 	if c.FullTimeoutMin != 0 && c.Full == "" {
 		return errors.New("fullTimeoutMin is the time limit of the full command, and this contract has no full command")
+	}
+	if c.WaitLine != "" && (!oneLine(c.WaitLine) || len(c.WaitLine) > 100) {
+		return errors.New("waitLine must be words of one line, at most 100 characters")
 	}
 	if err := globs("everything", c.Everything); err != nil {
 		return err

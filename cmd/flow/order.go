@@ -14,7 +14,7 @@ import (
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 )
 
-// The checks and closes of every workspace share a few places (--parallel).
+// The checks and closes of every workspace share a few places (seats.go).
 // What waits for one is a single list, in the order it was asked for. Next
 // moves a run up in it, and Cancel ends a run that waits or runs. Lands are not
 // in it: those of one repository wait for each other, and for nothing else.
@@ -27,6 +27,7 @@ type active struct {
 	ctx       context.Context // ends when the run is cancelled or this process stops
 	stop      context.CancelFunc
 	place     bool // it holds one
+	lent      bool // it gave that back while its check only waits
 	cancelled bool
 	gone      chan struct{} // closed when nothing of it is left
 }

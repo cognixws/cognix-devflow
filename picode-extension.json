@@ -364,6 +364,14 @@
   },
   "settings": [
     {
+      "key": "parallel",
+      "label": "Checks and closes at once",
+      "type": "select",
+      "options": ["1", "2", "3", "4", "5", "6"],
+      "default": "2",
+      "description": "Each one can use most of the computer. Choose more than 2 only if your projects line up their own heavy work."
+    },
+    {
       "key": "reviewer1_cli",
       "label": "Reviewer 1",
       "type": "text",

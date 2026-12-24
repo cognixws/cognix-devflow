@@ -126,6 +126,27 @@ func TestFromProjectFileReadsTheFormerKey(t *testing.T) {
 	}
 }
 
+func TestWaitLine(t *testing.T) {
+	for _, tc := range []struct{ name, section, want, refused string }{
+		{"absent", `{"flow":1}`, "", ""},
+		{"words", `{"flow":1,"waitLine":": waiting"}`, ": waiting", ""},
+		{"only spaces", `{"flow":1,"waitLine":"  "}`, "", "waitLine must be words of one line"},
+		{"two lines", `{"flow":1,"waitLine":"a\nb"}`, "", "waitLine must be words of one line"},
+		{"too long", `{"flow":1,"waitLine":"` + strings.Repeat("x", 101) + `"}`, "", "at most 100 characters"},
+	} {
+		c, err := Parse([]byte(tc.section))
+		if tc.refused != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.refused) {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		if err != nil || c.WaitLine != tc.want {
+			t.Errorf("%s: %v %+v", tc.name, err, c)
+		}
+	}
+}
+
 func TestFullTimeLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name, section string

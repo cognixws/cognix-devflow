@@ -94,8 +94,14 @@ func TestReviewManifest(t *testing.T) {
 			}
 		}
 	}
-	if len(p.Reviewers) != 2 || len(m.Settings) != 6 {
-		t.Errorf("%d reviewers, %d settings", len(p.Reviewers), len(m.Settings))
+	theirs := 0
+	for _, field := range m.Settings {
+		if strings.HasPrefix(field.Key, "reviewer") {
+			theirs++
+		}
+	}
+	if len(p.Reviewers) != 2 || theirs != 6 {
+		t.Errorf("%d reviewers, %d settings of theirs", len(p.Reviewers), theirs)
 	}
 	for _, c := range m.Agent.Capabilities {
 		if c.ID != "review" {

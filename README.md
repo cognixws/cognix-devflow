@@ -53,7 +53,7 @@ them with a skill of its own that names the one it adds to. One more is optional
 project a check of its own that catches expensive queries (SQLite, Postgres,
 MySQL); setup offers it only when the repository holds a database, and never
 adds the check by itself. Long runs happen in the extension's background process
-(`flow serve`), two checks or closes at once; results stay in the
+(`flow serve`), two checks or closes at once unless you choose another number; results stay in the
 extension's data folder.
 
 Check can run on uncommitted changes. Only checks that start and finish
@@ -225,6 +225,30 @@ The checks and closes of every workspace on the computer are one list, in the
 order they were asked for, and two of them run at a time. `check`, `close` and
 `wait` say which place a waiting one has. Lands are not in the list. The lands
 of one repository wait for each other, and for nothing else.
+
+You can choose from 1 to 6 at a time in Dev flow's settings in Extensions
+(**Checks and closes at once**). Each one can use most of the computer, so
+choose more than 2 only if your projects line up their own heavy work. A save
+starts Dev flow's background process again, so a check that is running then
+runs again: see [When COGNIX[WS] restarts](#when-cognixws-restarts).
+
+A project with a line of its own can say in `waitLine` which words its checks
+print while they only wait there. While the last line of a check's log has those
+words in it, the run lends its place to the next one in the list. When another
+line follows, the run goes on without waiting again:
+
+| The run | Its place |
+|---|---|
+| Its check prints a line with the words | The next one in the list has it, within a second |
+| It goes on, and a place is free | It takes that one |
+| It goes on, and every place is taken | It runs beside them. The next one in the list starts only when fewer run than there are places |
+| It ends or is cancelled while it waits | Nothing changes: it had no place |
+| A restart cuts it while it waits | It goes on before the ones in the list |
+| The contract on its branch has other words than the trusted one | The trusted one counts |
+| It waits for the review | It keeps its place |
+
+So a check must print something when its wait ends. If it stays silent, it runs
+beside the others without a place.
 
 **Next** moves a waiting run up. **Cancel** ends one that waits or runs. An
 agent uses the tools `next` and `cancel` with the run's ID. The person uses the
@@ -471,6 +495,7 @@ Add a section to `.picode.json` at the root of your repository:
 | `checks.<name>.timeoutMin` | How many minutes the check has, 1 to 240 (default 45). Out of time, it is killed and does not pass |
 | `full` | The full gate's command; without it the full gate is every check. With it, no check can be named `full` |
 | `fullTimeoutMin` | How many minutes the `full` command has, 1 to 240 (default 45). Only beside `full`. Dev flow 0.24 and earlier refuse a contract that has it |
+| `waitLine` | Words in the last line of a check while its command only waits in a line the project keeps itself, for example `": waiting"`. The run lends its place meanwhile: see [The order of checks and closes](#the-order-of-checks-and-closes). Dev flow 0.25 and earlier refuse a contract that has it |
 | `everything` | Paths whose change runs the full gate (lock files, the build file, this contract) |
 | `rules` | `when` + `need` (touching these needs one of those; owed before landing) or `refuse` + `unless` (these may not be committed); `why` is the sentence shown |
 | `generated` | A command whose output files must be committed |

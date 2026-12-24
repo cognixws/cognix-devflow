@@ -97,7 +97,7 @@ func cmdServe(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	port := fs.Int("port", envInt("PICODE_EXT_PORT", 0), "loopback port (default: PICODE_EXT_PORT or any free port)")
 	data := fs.String("data", os.Getenv("PICODE_EXT_DATA"), "data folder (default: PICODE_EXT_DATA)")
-	parallel := fs.Int("parallel", 2, "checks and closes at once")
+	parallel := fs.Int("parallel", 0, "checks and closes at once (default: the extension's setting)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -145,6 +145,13 @@ func cmdServe(args []string, stdout io.Writer) error {
 		s.left = append(s.left, &leftover{r, make(chan struct{})})
 	}
 	cut := s.load()
+	if s.places < 1 {
+		s.places = defaultPlaces
+		if host := hostapi.FromEnv(); host != nil {
+			s.places = 1
+			go s.askPlaces(host)
+		}
+	}
 	info := serveInfo{Port: ln.Addr().(*net.TCPAddr).Port, Token: s.token, PID: os.Getpid()}
 	b, _ := json.Marshal(info)
 	if err := writeAtomic(filepath.Join(s.data, "serve.json"), b, 0o600); err != nil {
@@ -550,7 +557,9 @@ func (s *server) runCommand(finished *Run, request startReq) {
 			cmd.Dir = finished.WorkDir
 			cmd.Env = slices.Clone(env)
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			end := s.follow(finished, waitLine(project))
 			finished.cut, err = s.runChild(finished.ID, cmd)
+			end()
 			if sig := runner.Killed(err); sig != "" {
 				// It left no result, and nothing it printed says why.
 				fmt.Fprintf(&stderr, "\nThe %s was killed (%s) before it ended, so it has no result. Start it again.", finished.Kind, sig)

@@ -211,6 +211,13 @@ func describeTrustChanges(old, current *contract.Contract) string {
 	if before, after := limit(old), limit(current); old.Full != "" && current.Full != "" && before != after {
 		changes = append(changes, fmt.Sprintf("Full check time limit changed from %d to %d minutes.", before, after))
 	}
+	if words := current.WaitLine; words != old.WaitLine {
+		if words == "" {
+			changes = append(changes, "A check or close will keep its place while it only waits.")
+		} else {
+			changes = append(changes, fmt.Sprintf("A check or close will give its place to the next one while the last line of its check has %q in it.", words))
+		}
+	}
 	names := make([]string, 0, len(old.Checks)+len(current.Checks))
 	for name := range old.Checks {
 		names = append(names, name)
