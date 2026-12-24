@@ -70,6 +70,8 @@ func TestToolsThroughTheProcess(t *testing.T) {
 		case "/api/ext/v1/messages":
 			close(receipt)
 			w.WriteHeader(http.StatusNoContent)
+		case "/api/ext/v1/settings":
+			writeJSON(w, map[string]any{"values": map[string]any{}})
 		default:
 			w.WriteHeader(http.StatusNoContent)
 		}
@@ -164,6 +166,8 @@ func TestStillRunningAnswersWithTheRun(t *testing.T) {
 			verifyProof(w, r)
 		case "/api/ext/v1/workspaces/w1/project":
 			writeJSON(w, hostapi.Project{Found: true, Trusted: true})
+		case "/api/ext/v1/settings":
+			writeJSON(w, map[string]any{"values": map[string]any{}})
 		default:
 			w.WriteHeader(http.StatusNoContent)
 		}

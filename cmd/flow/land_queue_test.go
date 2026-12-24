@@ -191,6 +191,8 @@ echo "smoke landed $1"
 			messages = append(messages, body["to"]+body["text"]+body["body"])
 			mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
+		case "/api/ext/v1/settings":
+			writeJSON(w, map[string]any{"values": map[string]any{}})
 		default:
 			w.WriteHeader(http.StatusNoContent)
 		}

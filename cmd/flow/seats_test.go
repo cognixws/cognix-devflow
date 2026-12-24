@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -20,9 +21,6 @@ import (
 // The person's choice reaches the list, and nothing but a choice does. Until
 // the app answers one run goes at a time, however often it has to be asked.
 func TestThePersonChoosesThePlaces(t *testing.T) {
-	before := askAgain
-	askAgain = time.Millisecond
-	t.Cleanup(func() { askAgain = before })
 	for _, tc := range []struct {
 		name, waits string
 		answers     []string // "" is a refusal
@@ -61,6 +59,7 @@ func TestThePersonChoosesThePlaces(t *testing.T) {
 		t.Setenv("PICODE_EXT_TOKEN", "test")
 		t.Setenv("PICODE_CA_FILE", "")
 		s = held(t, 1, &Run{ID: "a", Kind: "close"}, &Run{ID: "b", Kind: "check"}, &Run{ID: "c", Kind: "close"}, &Run{ID: "d", Kind: "close"})
+		s.askPause = time.Millisecond
 		s.askPlaces(hostapi.FromEnv())
 		if got := s.line(t); got != tc.waits || asked != len(tc.answers) {
 			t.Errorf("%s: %q waits, not %q, and the app was asked %d times", tc.name, got, tc.waits, asked)
@@ -80,6 +79,8 @@ func TestTheProcessReadsThePlaces(t *testing.T) {
 	a.set(func() {
 		a.settings = func(w http.ResponseWriter) { <-answer; fmt.Fprint(w, `{"values":{"parallel":"3"}}`) }
 	})
+	answered := sync.OnceFunc(func() { close(answer) })
+	t.Cleanup(answered) // or a failure below waits for the app, which waits for it
 	p := startProcess(t, a, t.TempDir())
 	var runs []*Run
 	for i, name := range []string{"a", "b", "c"} {
@@ -88,7 +89,7 @@ func TestTheProcessReadsThePlaces(t *testing.T) {
 			t.Errorf("before the app answers %s is %d in the list, not %d", name, runs[i].Position, i)
 		}
 	}
-	close(answer)
+	answered()
 	eventually(t, "three run at once", func() bool {
 		status := p.ask(t, "status", dir, nil)
 		for _, line := range status.Runs {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"log"
 	"strconv"
@@ -43,7 +44,7 @@ func (s *server) askPlaces(host *hostapi.Client) {
 			told = true
 		}
 		select {
-		case <-time.After(askAgain):
+		case <-time.After(cmp.Or(s.askPause, askAgain)):
 		case <-s.lifetime().Done():
 			return
 		}
@@ -58,7 +59,7 @@ func (s *server) askPlaces(host *hostapi.Client) {
 }
 
 // askAgain is the pause before the app is asked again after it refused.
-var askAgain = 15 * time.Second
+const askAgain = 15 * time.Second
 
 // waitLook is the time between two looks at a check that may only be waiting.
 const waitLook = time.Second

@@ -71,6 +71,7 @@ type server struct {
 	token          string
 	exe            string
 	places         int                // checks and closes that run at once
+	askPause       time.Duration      // 0: askAgain
 	taken          int                // how many of them run
 	waiting        []*Run             // the checks and closes that wait, in order
 	active         map[string]*active // the runs that have not ended
