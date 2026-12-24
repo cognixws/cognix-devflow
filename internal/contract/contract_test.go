@@ -132,6 +132,9 @@ func TestWaitLine(t *testing.T) {
 		{"words", `{"flow":1,"waitLine":": waiting"}`, ": waiting", ""},
 		{"only spaces", `{"flow":1,"waitLine":"  "}`, "", "waitLine must be words of one line"},
 		{"two lines", `{"flow":1,"waitLine":"a\nb"}`, "", "waitLine must be words of one line"},
+		{"a tab, which a last line never has", `{"flow":1,"waitLine":"a\tb"}`, "", "waitLine must be words of one line"},
+		{"a space at the end, as a last line never has", `{"flow":1,"waitLine":"waiting "}`, "", "no space around them"},
+		{"100 letters of two bytes", `{"flow":1,"waitLine":"` + strings.Repeat("ж", 100) + `"}`, strings.Repeat("ж", 100), ""},
 		{"too long", `{"flow":1,"waitLine":"` + strings.Repeat("x", 101) + `"}`, "", "at most 100 characters"},
 	} {
 		c, err := Parse([]byte(tc.section))

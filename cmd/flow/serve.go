@@ -557,6 +557,7 @@ func (s *server) runCommand(finished *Run, request startReq) {
 			cmd.Dir = finished.WorkDir
 			cmd.Env = slices.Clone(env)
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			_ = os.Remove(s.nowPath(finished.ID)) // left by a kill: it names a check that is over
 			end := s.follow(finished, waitLine(project))
 			finished.cut, err = s.runChild(finished.ID, cmd)
 			end()

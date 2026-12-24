@@ -31,12 +31,22 @@ func placesIn(values map[string]any) int {
 	return defaultPlaces
 }
 
-// askPlaces reads the person's choice. Until the app answers one run goes at a
-// time, because the choice can be 1 and nothing stops a run that started.
+// askPlaces reads the person's choice, and asks until the app answers. One run
+// goes at a time meanwhile, because the choice can be 1 and nothing stops a run
+// that started.
 func (s *server) askPlaces(host *hostapi.Client) {
-	values, err := host.Patient().Settings()
-	if err != nil {
-		log.Printf("read Dev flow's settings: %v; %d checks and closes run at once", err, defaultPlaces)
+	host = host.Patient()
+	values, err := host.Settings()
+	for told := false; err != nil; values, err = host.Settings() {
+		if !told {
+			log.Printf("read Dev flow's settings: %v; one check or close runs at a time until the app answers", err)
+			told = true
+		}
+		select {
+		case <-time.After(askAgain):
+		case <-s.lifetime().Done():
+			return
+		}
 	}
 	s.mu.Lock()
 	s.places = placesIn(values)
@@ -46,6 +56,9 @@ func (s *server) askPlaces(host *hostapi.Client) {
 		s.announce(run)
 	}
 }
+
+// askAgain is the pause before the app is asked again after it refused.
+var askAgain = 15 * time.Second
 
 // waitLook is the time between two looks at a check that may only be waiting.
 const waitLook = time.Second

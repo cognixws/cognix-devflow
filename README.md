@@ -230,7 +230,8 @@ You can choose from 1 to 6 at a time in Dev flow's settings in Extensions
 (**Checks and closes at once**). Each one can use most of the computer, so
 choose more than 2 only if your projects line up their own heavy work. A save
 starts Dev flow's background process again, so a check that is running then
-runs again: see [When COGNIX[WS] restarts](#when-cognixws-restarts).
+runs again: see [When COGNIX[WS] restarts](#when-cognixws-restarts). Until
+the process has read your choice, one run goes at a time.
 
 A project with a line of its own can say in `waitLine` which words its checks
 print while they only wait there. While the last line of a check's log has those
@@ -495,7 +496,7 @@ Add a section to `.picode.json` at the root of your repository:
 | `checks.<name>.timeoutMin` | How many minutes the check has, 1 to 240 (default 45). Out of time, it is killed and does not pass |
 | `full` | The full gate's command; without it the full gate is every check. With it, no check can be named `full` |
 | `fullTimeoutMin` | How many minutes the `full` command has, 1 to 240 (default 45). Only beside `full`. Dev flow 0.24 and earlier refuse a contract that has it |
-| `waitLine` | Words in the last line of a check while its command only waits in a line the project keeps itself, for example `": waiting"`. The run lends its place meanwhile: see [The order of checks and closes](#the-order-of-checks-and-closes). Dev flow 0.25 and earlier refuse a contract that has it |
+| `waitLine` | Words in the last line of a check while its command only waits in a line the project keeps itself, for example `": waiting"`: at most 100 characters, with no tab and no space around them. The run lends its place meanwhile: see [The order of checks and closes](#the-order-of-checks-and-closes). Dev flow 0.25 and earlier refuse a contract that has it |
 | `everything` | Paths whose change runs the full gate (lock files, the build file, this contract) |
 | `rules` | `when` + `need` (touching these needs one of those; owed before landing) or `refuse` + `unless` (these may not be committed); `why` is the sentence shown |
 | `generated` | A command whose output files must be committed |

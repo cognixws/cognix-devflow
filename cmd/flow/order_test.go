@@ -228,7 +228,7 @@ func TestNextStopsAtSomebodyElsesRun(t *testing.T) {
 		}
 	}
 	s := held(t, 1, list()...)
-	if _, err := s.next("far", actor{person: true}); err == nil || err.Error() != "This close is already the first in the list. It starts when a running one ends." {
+	if _, err := s.next("far", actor{person: true}); err == nil || err.Error() != "This close is already the first in the list. It starts when a place is free." {
 		t.Error(err)
 	}
 }

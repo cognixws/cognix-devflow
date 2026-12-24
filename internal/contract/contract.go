@@ -18,6 +18,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/cognixws/cognix-devflow/internal/glob"
 )
@@ -452,8 +454,10 @@ func (c *Contract) validate() error {
 	if c.FullTimeoutMin != 0 && c.Full == "" {
 		return errors.New("fullTimeoutMin is the time limit of the full command, and this contract has no full command")
 	}
-	if c.WaitLine != "" && (!oneLine(c.WaitLine) || len(c.WaitLine) > 100) {
-		return errors.New("waitLine must be words of one line, at most 100 characters")
+	// The last line is read without control characters and outer spaces, so
+	// words that have them would never be found.
+	if w := c.WaitLine; w != "" && (w != strings.TrimSpace(w) || strings.ContainsFunc(w, unicode.IsControl) || utf8.RuneCountInString(w) > 100) {
+		return errors.New("waitLine must be words of one line, at most 100 characters, with no tab and no space around them")
 	}
 	if err := globs("everything", c.Everything); err != nil {
 		return err

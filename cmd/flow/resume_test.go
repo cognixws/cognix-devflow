@@ -37,6 +37,8 @@ type app struct {
 	down    func(path string) bool // the app does not answer
 	streams []hostapi.WorkStream   // beside a1's
 	hold    chan struct{}          // a review asked for is not answered before this closes
+	// settings answers what the person chose; nil: nothing
+	settings func(w http.ResponseWriter)
 }
 
 func (a *app) set(change func()) { a.mu.Lock(); defer a.mu.Unlock(); change() }
@@ -63,6 +65,14 @@ func newApp(t *testing.T, dir, section string) *app {
 			verifyProof(w, r)
 		case path == "workspaces/w1/project":
 			writeJSON(w, hostapi.Project{Found: true, Trusted: true, Digest: a.digest, Section: json.RawMessage(section)})
+		case path == "settings":
+			answer := a.settings
+			if answer == nil {
+				answer = func(w http.ResponseWriter) { writeJSON(w, map[string]any{"values": map[string]any{}}) }
+			}
+			a.mu.Unlock()
+			answer(w)
+			a.mu.Lock()
 		case path == "workspaces":
 			writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: a.dir, ExtensionOn: true}}})
 		case path == "work/streams":

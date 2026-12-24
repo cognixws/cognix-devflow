@@ -333,7 +333,7 @@ func (s *server) next(id string, who actor) (Run, error) {
 	}
 	if to == from {
 		if from == 0 {
-			return Run{}, fmt.Errorf("This %s is already the first in the list. It starts when a running one ends.", run.Kind)
+			return Run{}, fmt.Errorf("This %s is already the first in the list. It starts when a place is free.", run.Kind)
 		}
 		return Run{}, fmt.Errorf("This %s stays %s in the list, because %s is ahead of it. An agent only passes its own runs and those of agents it created.", run.Kind, ordinal(from+1), who.describe(s.waiting[from-1]))
 	}

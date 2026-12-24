@@ -62,8 +62,9 @@ Add (or extend) `.picode.json` at the repository root:
   format, compile and lint checks unmarked, so that no review is spent on
   code that does not build.
 - `waitLine` only if the project's own commands line up for heavy work and
-  print a line while they wait: the words that line always has. Leave it out
-  otherwise.
+  print a line while they wait: the words that line always has. They must
+  print another line when the wait ends, or the heavy work runs without a
+  place. Leave the field out otherwise.
 - `everything`: lock files, the build file, `.picode.json` itself.
 - Add `rules` only for what the project's own docs already demand.
 - Add `land` only when the project already lands with a command of its own,

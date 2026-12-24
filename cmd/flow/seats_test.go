@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -16,44 +17,94 @@ import (
 	"github.com/cognixws/cognix-devflow/internal/hostapi"
 )
 
-// The person's choice reaches the list, and nothing but a choice does.
+// The person's choice reaches the list, and nothing but a choice does. Until
+// the app answers one run goes at a time, however often it has to be asked.
 func TestThePersonChoosesThePlaces(t *testing.T) {
+	before := askAgain
+	askAgain = time.Millisecond
+	t.Cleanup(func() { askAgain = before })
 	for _, tc := range []struct {
-		name, answer string
-		waits        string
+		name, waits string
+		answers     []string // "" is a refusal
 	}{
-		{"one", `{"values":{"parallel":"1"}}`, "b c d"},
-		{"four", `{"values":{"parallel":"4"}}`, ""},
-		{"three", `{"values":{"parallel":"3","reviewer1_cli":"codex"}}`, "d"},
-		{"never chosen", `{"values":{}}`, "c d"},
-		{"too many", `{"values":{"parallel":"40"}}`, "c d"},
-		{"none", `{"values":{"parallel":"0"}}`, "c d"},
-		{"not a number", `{"values":{"parallel":"many"}}`, "c d"},
-		{"of another type", `{"values":{"parallel":4}}`, "c d"},
-		{"refused", "", "c d"},
+		{"one", "b c d", []string{`{"values":{"parallel":"1"}}`}},
+		{"four", "", []string{`{"values":{"parallel":"4"}}`}},
+		{"three", "d", []string{`{"values":{"parallel":"3","reviewer1_cli":"codex"}}`}},
+		{"never chosen", "c d", []string{`{"values":{}}`}},
+		{"too many", "c d", []string{`{"values":{"parallel":"40"}}`}},
+		{"none", "c d", []string{`{"values":{"parallel":"0"}}`}},
+		{"not a number", "c d", []string{`{"values":{"parallel":"many"}}`}},
+		{"of another type", "c d", []string{`{"values":{"parallel":4}}`}},
+		{"refused twice", "d", []string{"", "", `{"values":{"parallel":"3"}}`}},
 	} {
+		var s *server
+		asked := 0
 		host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/api/ext/v1/settings" {
 				return // an announcement
 			}
-			if tc.answer == "" {
-				http.Error(w, `{"error":"no"}`, http.StatusForbidden)
+			s.mu.Lock()
+			got := s.line(t)
+			s.mu.Unlock()
+			if got != "b c d" {
+				t.Errorf("%s: before the app answers %q waits", tc.name, got)
+			}
+			answer := tc.answers[min(asked, len(tc.answers)-1)]
+			asked++
+			if answer == "" {
+				http.Error(w, `{"error":"no"}`, http.StatusInternalServerError)
 				return
 			}
-			fmt.Fprint(w, tc.answer)
+			fmt.Fprint(w, answer)
 		}))
 		t.Setenv("PICODE_URL", host.URL)
 		t.Setenv("PICODE_EXT_TOKEN", "test")
 		t.Setenv("PICODE_CA_FILE", "")
-		s := held(t, 1, &Run{ID: "a", Kind: "close"}, &Run{ID: "b", Kind: "check"}, &Run{ID: "c", Kind: "close"}, &Run{ID: "d", Kind: "close"})
-		if got := s.line(t); got != "b c d" {
-			t.Fatalf("%s: before the app answers %q waits", tc.name, got)
-		}
+		s = held(t, 1, &Run{ID: "a", Kind: "close"}, &Run{ID: "b", Kind: "check"}, &Run{ID: "c", Kind: "close"}, &Run{ID: "d", Kind: "close"})
 		s.askPlaces(hostapi.FromEnv())
-		if got := s.line(t); got != tc.waits {
-			t.Errorf("%s: %q waits, not %q", tc.name, got, tc.waits)
+		if got := s.line(t); got != tc.waits || asked != len(tc.answers) {
+			t.Errorf("%s: %q waits, not %q, and the app was asked %d times", tc.name, got, tc.waits, asked)
 		}
 		host.Close()
+	}
+}
+
+// The process that COGNIX[WS] starts reads the choice by itself.
+func TestTheProcessReadsThePlaces(t *testing.T) {
+	t.Parallel()
+	out, answer := t.TempDir(), make(chan struct{})
+	run := fmt.Sprintf(`while [ -d %[1]s ] && [ ! -e %[1]s/end ]; do sleep 0.02; done`, out)
+	section := fmt.Sprintf(`{"flow":1,"checks":{"a":{"run":%[1]q},"b":{"run":%[1]q},"c":{"run":%[1]q}}}`, run)
+	dir := branch(t, section, nil)
+	a := newApp(t, dir, section)
+	a.set(func() {
+		a.settings = func(w http.ResponseWriter) { <-answer; fmt.Fprint(w, `{"values":{"parallel":"3"}}`) }
+	})
+	p := startProcess(t, a, t.TempDir())
+	var runs []*Run
+	for i, name := range []string{"a", "b", "c"} {
+		runs = append(runs, p.ask(t, "check", dir, map[string]any{"only": name}))
+		if runs[i].Position != i {
+			t.Errorf("before the app answers %s is %d in the list, not %d", name, runs[i].Position, i)
+		}
+	}
+	close(answer)
+	eventually(t, "three run at once", func() bool {
+		status := p.ask(t, "status", dir, nil)
+		for _, line := range status.Runs {
+			if line.Position != 0 {
+				return false
+			}
+		}
+		return len(status.Runs) == 3
+	})
+	if err := os.WriteFile(out+"/end", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range runs {
+		if got := p.ask(t, "wait", dir, map[string]any{"run": run.ID}); got.ExitCode != 0 {
+			t.Fatalf("%+v", got)
+		}
 	}
 }
 
@@ -167,9 +218,45 @@ func TestOnlyTheTrustedContractSaysHowAWaitLooks(t *testing.T) {
 	}
 }
 
+// The last line of the check decides, line by line.
+func TestTheLastLineDecides(t *testing.T) {
+	t.Setenv("PICODE_URL", "")
+	a, b := &Run{ID: "a", Kind: "close"}, &Run{ID: "b", Kind: "close"}
+	s := held(t, 1, a, b, &Run{ID: "c", Kind: "close"})
+	log := filepath.Join(t.TempDir(), "gate.log")
+	add := func(line string) {
+		f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		fmt.Fprintln(f, line)
+	}
+	until := func(what string, taken int, waits string) {
+		t.Helper()
+		eventually(t, what, func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.taken == taken && s.line(t) == waits
+		})
+	}
+	add("$ make gate")
+	s.info(a).at("gate", log)
+	end := s.follow(&Run{ID: "a", Kind: "close", State: "running"}, ": waiting")
+	add("gate: waiting for a slot, 2nd of 3 in line")
+	until("b has the place of a", 1, "c")
+	add("gate: go")
+	until("a goes on beside b", 2, "c")
+	add("gate: waiting for another slot")
+	until("a waits again", 1, "c")
+	end()
+	if s.taken != 2 || s.line(t) != "c" {
+		t.Fatalf("a command that ended while it waited leaves its run without a place: %d taken, %q waits", s.taken, s.line(t))
+	}
+}
+
 // With one place, a check that waits in the project's line lets the next one
-// run, and goes on beside it when its turn comes. Without the words in the
-// contract it keeps the place.
+// run. Without the words in the contract it keeps the place.
 func TestACheckThatWaitsLetsTheNextOneRun(t *testing.T) {
 	t.Parallel()
 	for _, words := range []string{": waiting", ""} {
@@ -179,7 +266,7 @@ func TestACheckThatWaitsLetsTheNextOneRun(t *testing.T) {
 		}
 		slow := `echo 'gate: waiting for a slot, 2nd of 3 in line'; ` + until("turn") + `; echo 'gate: go'; ` + until("end")
 		next := fmt.Sprintf(`echo x >> %s/next; `, out) + until("next-end")
-		section := fmt.Sprintf(`{"flow":1,"waitLine":%q,"checks":{"slow":{"run":%q},"next":{"run":%q},"last":{"run":"true"}}}`, words, slow, next)
+		section := fmt.Sprintf(`{"flow":1,"waitLine":%q,"checks":{"slow":{"run":%q},"next":{"run":%q}}}`, words, slow, next)
 		dir := branch(t, section, nil)
 		p := startProcess(t, newApp(t, dir, section), data, "--parallel=1")
 		touch := func(name string) {
@@ -218,25 +305,49 @@ func TestACheckThatWaitsLetsTheNextOneRun(t *testing.T) {
 			continue
 		}
 		eventually(t, "the next one runs beside the one that waits", func() bool { return exists(out + "/next") })
-		third := p.ask(t, "check", dir, map[string]any{"only": "last"})
 		touch("turn")
-		eventually(t, "slow goes on", func() bool {
-			at := where(first.ID)
-			return at != nil && at.Now != nil && at.Now.Line == "gate: go"
-		})
-		time.Sleep(2 * waitLook) // it has its place again
 		touch("next-end")
-		if got := p.ask(t, "wait", dir, map[string]any{"run": second.ID}); got.ExitCode != 0 {
-			t.Fatalf("%+v", got)
-		}
-		if at := where(third.ID); at == nil || at.Position != 1 {
-			t.Fatalf("a third one runs beside the first, which has the only place again: %+v", at)
-		}
 		touch("end")
-		for _, run := range []*Run{first, second, third} {
+		for _, run := range []*Run{first, second} {
 			if got := p.ask(t, "wait", dir, map[string]any{"run": run.ID}); got.ExitCode != 0 {
 				t.Fatalf("%+v", got)
 			}
+		}
+	}
+}
+
+// A kill of everything leaves what the check printed last. The run that goes
+// on after it is not waiting while it finds out what to run.
+func TestAKilledWaitIsOver(t *testing.T) {
+	t.Parallel()
+	out, data := t.TempDir(), t.TempDir()
+	until := func(file string) string {
+		return fmt.Sprintf(`while [ -d %[1]s ] && [ ! -e %[1]s/%[2]s ]; do sleep 0.02; done`, out, file)
+	}
+	affected := fmt.Sprintf(`echo x >> %s/affected; [ "$(wc -l < %[1]s/affected)" -lt 2 ] || { %s; }`, out, until("found"))
+	slow := fmt.Sprintf(`echo 'gate: waiting for a slot'; echo x >> %s/slow; `, out) + until("end") + ` # {affected}`
+	section := fmt.Sprintf(`{"flow":1,"waitLine":": waiting","checks":{"slow":{"run":%q,"affected":%q},"next":{"run":%q}}}`, slow, affected, "echo x >> "+out+"/next")
+	dir := branch(t, section, nil)
+	a := newApp(t, dir, section)
+	p := startProcess(t, a, data, "--parallel=1")
+	first := p.ask(t, "check", dir, map[string]any{"only": "slow"})
+	eventually(t, "slow waits", func() bool { return len(entries(out+"/slow")) == 1 })
+	p.end(t, syscall.SIGKILL, false)
+	p = startProcess(t, a, data, "--parallel=1")
+	eventually(t, "slow is asked for again", func() bool { return len(entries(out+"/affected")) == 2 })
+	second := p.ask(t, "check", dir, map[string]any{"only": "next"})
+	time.Sleep(2 * waitLook)
+	if exists(out + "/next") {
+		t.Error("the next one has the place of a run that is not waiting")
+	}
+	for _, name := range []string{"found", "end"} {
+		if err := os.WriteFile(filepath.Join(out, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, run := range []*Run{first, second} {
+		if got := p.ask(t, "wait", dir, map[string]any{"run": run.ID}); got.ExitCode != 0 {
+			t.Fatalf("%+v", got)
 		}
 	}
 }
