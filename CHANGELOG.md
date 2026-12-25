@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.26.0
+
+- Choose how many checks and closes run at once, from 1 to 6, in Dev flow's settings (**Checks and closes at once**). It stays 2 until you change it. Choose more only if your projects line up their own heavy work.
+- A check or a close that only waits in the project's own line lets the next one run meanwhile. Say in the contract which words your commands print while they wait: `"waitLine": ": waiting"`. Update Dev flow before you add the field, because earlier versions refuse it.
+
 ## 0.25.0
 
 - Cancel a check or a close, waiting or running: with **Cancel** in the Queue tab, or with the new `cancel` tool. An agent can cancel its own and those of agents it created. The run gives no result and is not a pass, its processes end, and the next one starts when they are gone. Checks that had already passed stay valid, and the next close of the same commit reads a review it had asked for.
