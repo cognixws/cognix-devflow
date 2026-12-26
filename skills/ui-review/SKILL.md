@@ -11,6 +11,7 @@ close a screen change:
 ```
 uiux-review: PASS (what you checked, in one line)
 visual-review: PASS (which screenshots, read where; audit: findings)
+prose-review: PASS (which sentences you read), or n/a (geometry only)
 ```
 
 They go in the handoff note (with the contract's `ui-review` module, Close

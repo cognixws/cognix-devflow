@@ -165,6 +165,16 @@ func (s *server) adoptGenerated(run *Run) {
 	}
 }
 
+// unnoted is for a cancelled close that had to be killed before it noted what
+// the generated files looked like. Nobody can tell them from what somebody
+// changes from now on, so the next close leaves them alone.
+func (s *server) unnoted(id string) {
+	path := s.generatingPath(id)
+	if left, err := os.ReadFile(path); err == nil && len(left) == 0 {
+		_ = os.WriteFile(path, []byte("unknown"), 0o600)
+	}
+}
+
 // leftover is a command that an earlier process started and did not see end.
 type leftover struct {
 	*group.Record
@@ -283,6 +293,7 @@ func (s *server) runChild(id string, cmd *exec.Cmd) (cut bool, err error) {
 	// next one in this checkout.
 	group.Abandoned(s.recordsDir(), who)
 	if s.isCancelled(id) {
+		s.unnoted(id)
 		return true, nil
 	}
 	if !wasStopped(err) {

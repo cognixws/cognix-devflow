@@ -92,6 +92,56 @@ func family(t *testing.T) {
 	t.Setenv("PICODE_EXT_TOKEN", "test")
 }
 
+// A process has up to 4 seconds to stop. A check asked for then goes to the end
+// of the list, and one moved then keeps its new place: the next process goes on
+// in that order.
+func TestTheOrderWhileStopping(t *testing.T) {
+	t.Setenv("PICODE_URL", "")
+	for _, tc := range []struct {
+		name string
+		move string
+		want string
+	}{
+		{"asked for", "", "r1 r2 r3 late"},
+		{"moved up", "r3", "r1 r3 r2 late"},
+		{"asked for and moved up", "late", "r1 late r2 r3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := held(t, 1, &Run{ID: "r1", Kind: "check", resume: &resume{}}, &Run{ID: "r2", Kind: "check", resume: &resume{}}, &Run{ID: "r3", Kind: "check", resume: &resume{}})
+			s.mu.Lock()
+			s.end()
+			s.mu.Unlock()
+			late := s.startRun(startReq{Kind: "check", WorkDir: t.TempDir()})
+			if late == nil || late.Position != 3 {
+				t.Fatalf("asked for while stopping: %+v", late)
+			}
+			names := map[string]string{late.ID: "late"}
+			if tc.move == "late" {
+				tc.move = late.ID
+			}
+			if tc.move != "" {
+				if moved, err := s.next(tc.move, actor{person: true}); err != nil || moved.Position != 1 {
+					t.Fatalf("moved while stopping: %+v %v", moved, err)
+				}
+			}
+			next := &server{data: s.data, places: 1, runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+			runs := next.load()
+			next.life, next.end = context.WithCancel(context.Background())
+			next.end() // it lists them and starts none
+			next.goOn(runs)
+			var got []string
+			next.mu.Lock()
+			for _, run := range next.waiting {
+				got = append(got, or(names[run.ID], run.ID))
+			}
+			next.mu.Unlock()
+			if strings.Join(got, " ") != tc.want {
+				t.Fatalf("the next process goes on with %v, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // Who may cancel or move a run, and what the others are told.
 func TestWhoCanCancelAndMove(t *testing.T) {
 	family(t)
@@ -131,8 +181,8 @@ func TestWhoCanCancelAndMove(t *testing.T) {
 			"The person started this close, so only they can move it, on the Queue tab."},
 		{"the agent, from another workspace", Run{Agent: "a2"}, "a2", "w2", errNoRun.Error(), errNoRun.Error()},
 		{"a land", Run{Agent: "a2", Kind: "land", Position: 2}, "a2", "",
-			"Lands have a queue of their own, so cancel does not reach this one. The person can move or stop a waiting land on the Queue tab.",
-			"Lands have a queue of their own, so next does not reach this one. The person can move or stop a waiting land on the Queue tab."},
+			"Lands have a queue of their own, so cancel does not reach this one. In a project with a land queue, the person can move or stop a waiting land on the Queue tab or on its Merge card.",
+			"Lands have a queue of their own, so next does not reach this one. In a project with a land queue, the person can move or stop a waiting land on the Queue tab or on its Merge card."},
 		{"after its end", Run{Agent: "a2", State: "done", EndedAt: &ended}, "a2", "",
 			"This close had already ended, so nothing was cancelled and its result stays. Read it with wait.",
 			"This close has already ended."},
@@ -581,26 +631,44 @@ func TestGeneratedFilesOfACancelledClose(t *testing.T) {
 	for _, tc := range []struct {
 		name, edit, said string
 		restart, killed  bool
+		slow             bool // it ignores the stop, and git is too slow to note the files before the kill
 	}{
 		{name: "half made"},
 		{name: "half made, all killed before it ended", killed: true},
 		{name: "half made, and a restart since", restart: true},
 		{name: "half made, then changed by somebody", edit: "made", said: "1 uncommitted path(s): commit or discard them first"},
 		{name: "half made beside a change of somebody", edit: "other", said: "2 uncommitted path(s): commit or discard them first"},
+		{name: "killed before it noted them", slow: true, said: "1 uncommitted path(s): commit or discard them first"},
+		{name: "killed before it noted them, then changed by somebody", slow: true, edit: "made", said: "1 uncommitted path(s): commit or discard them first"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			out, data := t.TempDir(), t.TempDir()
 			gen := fmt.Sprintf(`if [ ! -e %[1]s/go ]; then echo half > made; touch %[1]s/ready; sleep 30; fi; echo whole > made`, out)
-			if tc.killed {
+			if tc.killed || tc.slow {
 				gen = "trap '' TERM; " + strings.Replace(gen, "sleep 30", "while [ -d "+out+" ]; do sleep 0.05; done", 1)
 			}
 			section := fmt.Sprintf(`{"flow":1,"full":"true","checks":{"unit":{"run":"echo x >> %s/unit","when":["change"]}},"generated":[{"run":%q,"files":["made"]}]}`, out, gen)
 			dir := branch(t, section, map[string]string{"made": "whole\n", "other": "theirs\n"})
 			a := newApp(t, dir, section)
+			if tc.slow {
+				git, err := exec.LookPath("git")
+				if err != nil {
+					t.Fatal(err)
+				}
+				bin := t.TempDir()
+				write(t, bin, map[string]string{"git": fmt.Sprintf("#!/bin/sh\nif [ -e %s/slow ]; then case \" $* \" in *\" status \"*) sleep 3;; esac; fi\nexec %s \"$@\"\n", out, git)})
+				if err := os.Chmod(bin+"/git", 0o755); err != nil {
+					t.Fatal(err)
+				}
+				a.env = []string{"PATH=" + bin + ":" + os.Getenv("PATH")}
+			}
 			p := startProcess(t, a, data)
 			run := p.ask(t, "close", dir, nil)
 			eventually(t, "the command runs", func() bool { return exists(out + "/ready") })
+			if tc.slow {
+				write(t, out, map[string]string{"slow": ""})
+			}
 			if tc.killed {
 				go p.askAs("a1", "cancel", dir, map[string]any{"run": run.ID})
 				eventually(t, "the cancel is saved", func() bool { return cancelled(data, run.ID) })
@@ -610,6 +678,7 @@ func TestGeneratedFilesOfACancelledClose(t *testing.T) {
 				p.ask(t, "cancel", dir, map[string]any{"run": run.ID})
 			}
 			write(t, out, map[string]string{"go": ""})
+			os.Remove(out + "/slow")
 			if tc.edit != "" {
 				write(t, dir, map[string]string{tc.edit: "mine"})
 			}

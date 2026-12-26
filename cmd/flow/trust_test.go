@@ -317,6 +317,11 @@ func TestTheTrustQuestionNamesTheTimeLimitOfTheFullGate(t *testing.T) {
 		{"back to the usual", with("make ci", 240), with("make ci", 0), "Full check time limit changed from 240 to 45 minutes.", "match the last trusted"},
 		{"the same", with("make ci", 60), with("make ci", 60), "match the last trusted settings", "time limit"},
 		{"45, said or not", with("make ci", 0), with("make ci", 45), "match the last trusted settings", "time limit"},
+		{"new, and longer", with("", 0), with("make ci", 240), "Full check time limit is 240 minutes, not the usual 45.", "changed from 45"},
+		{"new, the usual", with("", 0), with("make ci", 0), "Full check command changed", "time limit"},
+		{"gone", with("make ci", 240), with("", 0), "Full check command changed", "time limit"},
+		{"a new check, and longer", with("", 0), &contract.Contract{Checks: map[string]contract.Check{"slow": {Run: "make slow", TimeoutMin: 200}}}, `Check "slow" has a time limit of 200 minutes, not the usual 45.`, "Full check time"},
+		{"a new check, the usual", with("", 0), &contract.Contract{Checks: map[string]contract.Check{"slow": {Run: "make slow"}}}, `Check "slow" changed`, "time limit"},
 	} {
 		got := describeTrustChanges(tc.old, tc.now)
 		if !strings.Contains(got, tc.says) || strings.Contains(got, tc.never) {

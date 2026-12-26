@@ -209,7 +209,12 @@ func describeTrustChanges(old, current *contract.Contract) string {
 	compare("Full check command", old.Full, current.Full)
 	compare("Command that lists the project's line for heavy work", old.WorkLine, current.WorkLine)
 	limit := func(c *contract.Contract) int { return contract.Check{TimeoutMin: c.FullTimeoutMin}.Limit() }
-	if before, after := limit(old), limit(current); old.Full != "" && current.Full != "" && before != after {
+	usual := contract.Check{}.Limit()
+	switch before, after := limit(old), limit(current); {
+	case current.Full == "":
+	case old.Full == "" && after != usual:
+		changes = append(changes, fmt.Sprintf("Full check time limit is %d minutes, not the usual %d.", after, usual))
+	case old.Full != "" && before != after:
 		changes = append(changes, fmt.Sprintf("Full check time limit changed from %d to %d minutes.", before, after))
 	}
 	if words := current.WaitLine; words != old.WaitLine {
@@ -235,6 +240,9 @@ func describeTrustChanges(old, current *contract.Contract) string {
 		label := fmt.Sprintf("Check %q", name)
 		compare(label, before.Run, after.Run)
 		compare(label+" affected command", before.Affected, after.Affected)
+		if !existed && after.Limit() != usual {
+			changes = append(changes, fmt.Sprintf("%s has a time limit of %d minutes, not the usual %d.", label, after.Limit(), usual))
+		}
 		if existed && exists {
 			before.Run, before.Affected = "", ""
 			after.Run, after.Affected = "", ""

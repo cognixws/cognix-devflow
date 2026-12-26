@@ -64,7 +64,8 @@ func (s *server) queueInput(workspace string) []byte {
 		if run.Kind == "land" && run.State == "running" {
 			queued = append(queued, run.landNames()...)
 		}
-		if run.Kind == "close" && run.StartedAt.After(latest[run.WorkDir].StartedAt) {
+		// A cancelled close says nothing about the commit: the one before it counts.
+		if run.Kind == "close" && run.State != "cancelled" && run.StartedAt.After(latest[run.WorkDir].StartedAt) {
 			latest[run.WorkDir] = *run
 		}
 	}

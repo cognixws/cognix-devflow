@@ -46,6 +46,12 @@ func TestQueueInputLatestClose(t *testing.T) {
 	if got := string(s.queueInput("w")); !strings.Contains(got, "PASS") || strings.Contains(got, "private") || !strings.Contains(got, `"queued":[]`) {
 		t.Fatal(got)
 	}
+	stopped := good
+	stopped.State, stopped.StartedAt, stopped.ExitCode, stopped.Result = "cancelled", now.Add(time.Second/2), 1, nil
+	s.runs["cancelled"] = &stopped
+	if !strings.Contains(string(s.queueInput("w")), "PASS") {
+		t.Fatal("a cancelled close hides the one that passed")
+	}
 	red := good
 	red.StartedAt = now.Add(time.Second)
 	red.ExitCode = 1

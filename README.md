@@ -304,14 +304,16 @@ Queue tab.
 | Cancel a running one | Its check gets 3 seconds to stop and is then killed, with the processes still linked to it. The next run starts when nothing of it is left. |
 | Cancel after the run ended | Refused. The result stays. |
 | The run ends and is cancelled at the same moment | The first of the two that was saved counts. |
-| Cancel a land | Refused. The person stops a waiting land on the Queue tab, or on its Merge card. |
+| Cancel a land | Refused. In a project with a land queue, the person stops a waiting land on the Queue tab or on its Merge card. |
 
 A cancelled run has no result: it is neither a pass nor a failure, and nothing
 is tried again. Whoever waits for it is told who cancelled it. Checks that had
 already passed stay valid for the same content. COGNIX[WS] cannot stop a review
 that a close asked for: it goes on, and the next close of the same commit reads
 it, whatever it says. If the close was writing generated files, the next close
-of that checkout writes them again, unless somebody changed them.
+of that checkout writes them again, unless somebody changed them. A close that
+had to be killed may not have noted what they looked like. The next one then
+leaves them alone, says that there are uncommitted files and ends.
 
 ### Independent review
 

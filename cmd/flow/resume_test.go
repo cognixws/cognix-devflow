@@ -37,6 +37,7 @@ type app struct {
 	down    func(path string) bool // the app does not answer
 	streams []hostapi.WorkStream   // beside a1's
 	hold    chan struct{}          // a review asked for is not answered before this closes
+	env     []string               // more for the process
 	// settings answers what the person chose; nil: nothing
 	settings func(w http.ResponseWriter)
 }
@@ -129,6 +130,7 @@ func startProcess(t *testing.T, a *app, data string, args ...string) *process {
 	exe, _ := os.Executable()
 	p := &process{Cmd: exec.Command(exe, append([]string{"serve", "--port=0", "--data=" + data}, args...)...)}
 	p.Env = append(os.Environ(), "FLOW_TEST_AS_CLI=1", "PICODE_EXT_PROXY_SECRET=page", "PICODE_URL="+a.URL, "PICODE_EXT_TOKEN=test", "PICODE_GATE_DIR="+data, "PICODE_CA_FILE=")
+	p.Env = append(p.Env, a.env...)
 	p.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := p.Start(); err != nil {
 		t.Fatal(err)

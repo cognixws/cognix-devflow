@@ -56,12 +56,10 @@ func (s *server) queue(run *Run) *active {
 
 // callNext gives the free places to the first runs in the list, numbers the
 // rest and saves what changed; under mu. A process that is stopping starts
-// nothing, and leaves the places as they are for the next one.
+// nothing. It still numbers what is asked for or moved meanwhile, because the
+// next one goes on in that order.
 func (s *server) callNext() (started []*Run) {
-	if s.isStopping() {
-		return nil
-	}
-	for len(s.waiting) > 0 && s.taken < max(1, s.places) {
+	for len(s.waiting) > 0 && s.taken < max(1, s.places) && !s.isStopping() {
 		run := s.waiting[0]
 		s.waiting = s.waiting[1:]
 		s.taken++
@@ -219,7 +217,7 @@ func (s *server) theirs(id, what string, who actor) (*Run, error) {
 	case run == nil || !who.person && run.Workspace != who.workspace:
 		return nil, errNoRun
 	case run.Kind == "land":
-		return nil, fmt.Errorf("Lands have a queue of their own, so %s does not reach this one. The person can move or stop a waiting land on the Queue tab.", what)
+		return nil, fmt.Errorf("Lands have a queue of their own, so %s does not reach this one. In a project with a land queue, the person can move or stop a waiting land on the Queue tab or on its Merge card.", what)
 	case !who.may(run):
 		return nil, who.refusal(run, map[string]string{"cancel": "cancel", "next": "move"}[what])
 	case run.State == "cancelled":
