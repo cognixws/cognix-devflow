@@ -455,7 +455,7 @@ so **wait** with that ID still answers.
 | Checks running | The check that was running is stopped and runs again. Checks that passed are not repeated if all your work is committed. With uncommitted files, or a Check asked for with `--fresh`, they all run again. |
 | Generated files being written | Their commands run again, from the start. If somebody changed one of the files meanwhile, Close leaves them alone, says that there are uncommitted files and ends. If the background process and the Close were both killed at that moment, nobody noted what the files looked like: their commands run again, also over a change made since. |
 | Review being requested | COGNIX[WS] can take up to 50 seconds to answer the request, and Close cannot tell whether that review started. It asks again. If the first review is running, COGNIX[WS] refuses the second one (host 409) and Close ends incomplete. Wait for the first one to end, then close again, which asks for a new review. One that was recorded but never started ends by itself after 20 minutes. |
-| Review running, or finished meanwhile | Close reads that same review. It asks for no second one and uses no other attempt. |
+| Review running, or finished meanwhile | Close reads that same review. It asks for no second one and uses no other attempt. If the run ends before it could read it, the next close of the commit does. |
 | Checks after the review running | Close reads the same PASS, and the check that was running runs again. |
 | The branch has a new commit | Close checks the new commit and asks for its review. If the review of the earlier commit is still running, COGNIX[WS] refuses that request and Close ends incomplete. Close again when it has ended. |
 | The trusted contract changed | Close stays incomplete. Close again. |
@@ -485,7 +485,8 @@ when it finds that another one took over its runs. A land command whose record c
 disk, is not started, and the Land says why.
 
 If COGNIX[WS] stops answering while the background process keeps running,
-a Check or a Close waits up to 2 minutes and then ends, saying so.
+a Check or a Close waits up to 20 minutes and goes on when it answers. That time
+does not count for the review. After 20 minutes it ends, saying so. A review it had asked for still counts: close again.
 
 ## Install
 

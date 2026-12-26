@@ -446,6 +446,46 @@ func TestRunsGoOnAfterARestart(t *testing.T) {
 			}
 		})
 	}
+
+	// The close goes on after the restart, the app does not come back, and the
+	// run ends before it has read its review again (two closes of COGNIX[WS]
+	// itself, 2026-12-26: each lost its PASS and was reviewed twice).
+	//
+	//	the app stops answering      | the review said | the next close of the commit
+	//	before the checks            | PASS            | passes on it
+	//	before the checks            | FIX             | says FIX
+	//	after them, at the review    | PASS            | passes on it
+	//	after them, at the review    | FIX             | says FIX
+	for _, tc := range []struct{ name, path, verdict string }{
+		{"the app is away before the checks, PASS", "workspaces/w1/project", "PASS"},
+		{"the app is away before the checks, FIX", "workspaces/w1/project", "FIX"},
+		{"the app is away at the review, PASS", "checks", "PASS"},
+		{"the app is away at the review, FIX", "checks", "FIX"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, out, data, a := setup(t, "")
+			write(t, out, map[string]string{"go": ""})
+			a.env = append(a.env, "FLOW_TEST_PATIENCE=300ms")
+			a.set(func() { a.verdict = "" })
+			p := startProcess(t, a, data)
+			first := p.ask(t, "close", dir, nil)
+			eventually(t, "the review is read", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.reads > 0 })
+			p.end(t, syscall.SIGTERM, false)
+			a.set(func() { a.verdict, a.down = tc.verdict, func(path string) bool { return path == tc.path } })
+			p = startProcess(t, a, data)
+			cut := p.ask(t, "wait", dir, map[string]any{"run": first.ID})
+			if said := cut.Stderr + string(cut.Result); cut.State != "done" || cut.ExitCode != 1 || !strings.Contains(said, "COGNIX[WS] did not answer for") {
+				t.Fatalf("the first close did not end for the app: %+v\n%s", cut, said)
+			}
+			a.set(func() { a.down = nil })
+			next := p.ask(t, "close", dir, nil)
+			got := finish(t, p, next.ID, dir, map[string]int{"PASS": 0, "FIX": 1}[tc.verdict])
+			if next.ID == first.ID || got.Review == nil || got.Review.ID != "review_1" || got.Review.Verdict != tc.verdict || len(a.asked) != 1 {
+				t.Fatalf("%d reviews asked for, the next close has %+v", len(a.asked), got.Review)
+			}
+		})
+	}
 }
 
 // Which runs go on is decided from their files alone.
@@ -573,6 +613,59 @@ func TestCloseWaitsForTheApp(t *testing.T) {
 			}
 			if (tc.code == 1) != strings.Contains(said, "COGNIX[WS] did not answer for") {
 				t.Fatalf("said %s", said)
+			}
+		})
+	}
+}
+
+// The time the app does not answer is not the review's: a close that waited for
+// it goes on to the verdict. One that never comes still ends at the limit.
+func TestAnAwayAppCostsTheReviewNoTime(t *testing.T) {
+	t.Setenv("FLOW_TEST_AS_CLI", "1")
+	t.Setenv("PICODE_EXT_TOKEN", "test")
+	t.Setenv("PICODE_CA_FILE", "")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit, pause, patience := reviewLimit, reviewPause, hostapi.Patience
+	defer func() { reviewLimit, reviewPause, hostapi.Patience = limit, pause, patience }()
+	reviewLimit, reviewPause, hostapi.Patience = 600*time.Millisecond, 20*time.Millisecond, 30*time.Second
+	for _, tc := range []struct {
+		name    string
+		away    time.Duration
+		verdict string
+		code    int
+		said    string
+	}{
+		{"away for longer than the limit, then PASS", 1200 * time.Millisecond, "PASS", 0, ""},
+		{"there all the time, and no verdict", 0, "", 1, "The review deadline passed without a verdict."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := reviewBranch(t, reviewSection)
+			a := newApp(t, dir, reviewSection)
+			a.verdict = ""
+			var first time.Time
+			a.down = func(path string) bool {
+				if path != "checks/review/runs/review_1" {
+					return false
+				}
+				if first.IsZero() {
+					first = time.Now()
+				}
+				// Back again, it says twice that the review still runs.
+				if a.reads == 2 {
+					a.verdict = tc.verdict
+				}
+				return time.Since(first) < tc.away
+			}
+			t.Setenv("PICODE_URL", a.URL)
+			t.Setenv("PICODE_GATE_DIR", t.TempDir())
+			run := Run{Kind: "close", WorkDir: dir, Workspace: "w1", Agent: "a1", Branch: "feature"}
+			(&server{exe: exe}).runCommand(&run, startReq{Kind: "close", Agent: "a1", WorkDir: dir, Workspace: "w1", RequestID: "signed"})
+			said := run.Stderr + string(run.Result)
+			if run.ExitCode != tc.code || !strings.Contains(said, tc.said) || a.reads < 3 {
+				t.Fatalf("exit %d after %d looks: %s", run.ExitCode, a.reads, said)
 			}
 		})
 	}

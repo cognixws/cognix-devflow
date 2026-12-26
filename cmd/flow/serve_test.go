@@ -19,6 +19,9 @@ import (
 // TestMain lets the server's child runs reuse the test binary as the CLI.
 func TestMain(m *testing.M) {
 	if os.Getenv("FLOW_TEST_AS_CLI") == "1" {
+		if d, err := time.ParseDuration(os.Getenv("FLOW_TEST_PATIENCE")); err == nil {
+			hostapi.Patience, hostapi.Pause = d, 10*time.Millisecond
+		}
 		os.Exit(runMain(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	hostapi.Patience, hostapi.Pause = 200*time.Millisecond, 10*time.Millisecond

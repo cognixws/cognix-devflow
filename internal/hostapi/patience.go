@@ -12,10 +12,11 @@ import (
 )
 
 // Patience is how long a patient client waits for an app that does not
-// answer, counted from its first missed answer. Pause is the time between two
-// tries. They are variables for the tests.
+// answer, counted from its first missed answer: longer than the app has been
+// seen to hang (14 minutes, 2026-12-26). Whoever waits meanwhile needs the app
+// too. Pause is the time between two tries. They are variables for the tests.
 var (
-	Patience = 2 * time.Minute
+	Patience = 20 * time.Minute
 	Pause    = 2 * time.Second
 )
 

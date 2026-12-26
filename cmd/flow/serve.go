@@ -479,7 +479,7 @@ func (s *server) execute(run *Run, done, turn chan struct{}, request startReq, c
 			return // cancelled, or its file still says running: the next start decides
 		}
 		now := time.Now().UTC()
-		finished.State, finished.EndedAt, finished.Position, finished.resume = "done", &now, 0, nil
+		finished.State, finished.EndedAt, finished.Position, finished.resume = "done", &now, 0, finished.unread()
 		s.finishRun(run, done, request.repository, finished)
 	}()
 	if ctx.Err() != nil {
