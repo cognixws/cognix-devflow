@@ -527,6 +527,78 @@ func TestRunsGoOnAfterARestart(t *testing.T) {
 	}
 }
 
+// Which runs go on is decided from their files alone.
+func TestLoadDecidesWhatGoesOn(t *testing.T) {
+	now := time.Now().UTC()
+	ready := func() *resume { return &resume{Project: &hostapi.Project{Found: true, Trusted: true, Digest: "d"}} }
+	for _, tc := range []struct {
+		name  string
+		run   Run
+		state string
+		goes  bool
+	}{
+		{"close", Run{Kind: "close", State: "running", StartedAt: now, Agent: "a1", resume: ready()}, "running", true},
+		{"check", Run{Kind: "check", State: "running", StartedAt: now, Agent: "a1", resume: ready()}, "running", true},
+		{"a person's close", Run{Kind: "close", State: "running", StartedAt: now, resume: &resume{Person: true}}, "running", true},
+		{"second restart", Run{Kind: "close", State: "running", StartedAt: now, resume: &resume{Times: resumeTimes - 1}}, "running", true},
+		{"one restart too many", Run{Kind: "close", State: "running", StartedAt: now, resume: &resume{Times: resumeTimes}}, "interrupted", false},
+		{"forgotten", Run{Kind: "close", State: "running", StartedAt: now.Add(-resumeAge - time.Minute), resume: ready()}, "interrupted", false},
+		{"from an earlier version", Run{Kind: "close", State: "running", StartedAt: now}, "interrupted", false},
+		{"land", Run{Kind: "land", State: "running", Position: 2, StartedAt: now}, "interrupted", false},
+		{"land with a forged state", Run{Kind: "land", State: "running", StartedAt: now, resume: ready()}, "interrupted", false},
+		{"finished", Run{Kind: "close", State: "done", StartedAt: now}, "done", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &server{data: t.TempDir(), runs: map[string]*Run{}}
+			tc.run.ID = "r1"
+			times := 0
+			if tc.run.resume != nil {
+				times = tc.run.resume.Times
+			}
+			s.save(&tc.run)
+			cut := s.load()
+			got := s.runs["r1"]
+			if got.State != tc.state || (len(cut) == 1) != tc.goes || got.Position != 0 || (got.EndedAt != nil) != (tc.state == "interrupted") {
+				t.Fatalf("%+v, %d go on", got, len(cut))
+			}
+			if tc.goes && (got.resume.Times != times+1 || got.person != tc.run.resume.Person) {
+				t.Fatalf("%+v %+v", got, got.resume)
+			}
+			// The file says the same, and no answer carries the state.
+			b, _ := os.ReadFile(filepath.Join(s.runDir(), "r1.json"))
+			if stored, ok := readRun(b); !ok || stored.State != tc.state || (stored.resume != nil) != tc.goes {
+				t.Fatalf("%s", b)
+			}
+			if b, _ := json.Marshal(got); strings.Contains(string(b), "resume") {
+				t.Fatalf("the answer shows it: %s", b)
+			}
+		})
+	}
+	// Of a close that ends here, only the review it asked for is kept.
+	for kind, keeps := range map[string]bool{"close": true, "land": false} {
+		s := &server{data: t.TempDir(), runs: map[string]*Run{}}
+		full := ready()
+		full.Person, full.Times, full.Review = true, resumeTimes, &askedReview{ID: "review_1", Head: "h"}
+		s.save(&Run{ID: "r1", Kind: kind, State: "running", StartedAt: now, resume: full})
+		s.load()
+		b, _ := os.ReadFile(filepath.Join(s.runDir(), "r1.json"))
+		stored, _ := readRun(b)
+		if got := stored.reviewed(); (got != nil) != keeps || (stored.resume != nil) != keeps || strings.Contains(string(b), "project") || strings.Contains(string(b), `"times"`) {
+			t.Fatalf("%s: %s", kind, b)
+		}
+	}
+	// A contract that went through a run's file is still the same contract.
+	for _, section := range []json.RawMessage{json.RawMessage(`{ "full": "a && b", "x": "<é>" }`), json.RawMessage(`null`), nil} {
+		p := hostapi.Project{Found: true, Section: section}
+		s := &server{data: t.TempDir(), runs: map[string]*Run{}}
+		s.save(&Run{ID: "r", Kind: "close", State: "running", StartedAt: now, resume: &resume{Project: &p}})
+		cut := s.load()
+		if other := (hostapi.Project{Found: true, Section: json.RawMessage(`{"full":"other"}`)}); len(cut) != 1 || !sameProject(*cut[0].resume.Project, p) || sameProject(*cut[0].resume.Project, other) {
+			t.Fatalf("%q came back different: %+v", section, cut)
+		}
+	}
+}
+
 // The app can be away for a moment while this process keeps running, as when
 // it changes its address. A close waits and goes on, and says so when the app
 // does not come back.
