@@ -27,7 +27,7 @@ import (
 // that name none.
 
 const (
-	workBusy   = 8 * time.Second  // between two looks while something runs or waits: 40-60 ms of processor each
+	workBusy   = 12 * time.Second // between two looks while something runs or waits: up to 0.1 s of processor each
 	workIdle   = 15 * time.Second // while nothing does
 	workRepeat = 25 * time.Second // the app drops rows it has not heard of for 90 s
 	workFind   = time.Minute      // between two looks at which projects name a line

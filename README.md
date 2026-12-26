@@ -276,7 +276,7 @@ each row, and can have `kind` (`land`, `close`, `release` or `other`) and
 | Condition | Result |
 |---|---|
 | The project's file is not trusted, or a branch has another command | The trusted file counts; without one, Dev flow's own runs are shown |
-| Something runs or waits | The command runs every 8 seconds, in the main checkout |
+| Something runs or waits | The command runs every 12 seconds, in the main checkout |
 | The line is empty | Every 15 seconds, and when a check, close or land starts or ends |
 | It fails, prints something else or takes more than 2 seconds | No rows of that line, and one line in Dev flow's log. Old rows are never kept |
 | Several workspaces have the same repository and command | It runs once |
