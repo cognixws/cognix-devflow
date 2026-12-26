@@ -160,6 +160,12 @@ func (w *work) find() {
 // ownRows are Dev flow's runs in the projects without a line of their own.
 func (w *work) ownRows() []hostapi.WorkRow {
 	rows := []hostapi.WorkRow{}
+	lent := map[string]bool{} // it only waits in the project's own line: see lend
+	w.s.mu.Lock()
+	for id, a := range w.s.active {
+		lent[id] = a.lent
+	}
+	w.s.mu.Unlock()
 	for _, run := range w.s.allRuns() {
 		if run.State != "running" || w.owned[run.Workspace] {
 			continue
@@ -172,6 +178,8 @@ func (w *work) ownRows() []hostapi.WorkRow {
 		switch {
 		case run.waits():
 			row.State, row.Why, row.Place = "waiting", "slot", run.Position
+		case lent[run.ID]:
+			row.State, row.Why = "waiting", "slot"
 		case run.Kind == "land" && run.Position > 1:
 			row.State, row.Why = "waiting", "land"
 		}

@@ -153,6 +153,8 @@ func TestWorkLooks(t *testing.T) {
 	s.runs["r3"] = &Run{ID: "r3", Kind: "check", State: "running", Position: 1, Workspace: "w3", Branch: "next", StartedAt: begun}
 	s.runs["r4"] = &Run{ID: "r4", Kind: "close", State: "done", Workspace: "w3", Branch: "ended", StartedAt: begun}
 	want("Dev flow's own runs, only where no line has them", look(workBusy), "running other docs @Dock|running close login @Harbor|waiting other next @Dock")
+	s.active = map[string]*active{"r2": {lent: true}}
+	want("one that waits in the project's line", look(workBusy), "running close login @Harbor|waiting other next @Dock|waiting other docs @Dock")
 	delete(s.runs, "r1")
 	delete(s.runs, "r2")
 	delete(s.runs, "r3")
