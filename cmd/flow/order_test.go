@@ -631,15 +631,20 @@ func TestGeneratedFilesOfACancelledClose(t *testing.T) {
 	for _, tc := range []struct {
 		name, edit, said string
 		restart, killed  bool
-		slow             bool // it ignores the stop, and git is too slow to note the files before the kill
+		slow             bool   // it ignores the stop, and git is too slow to note the files before the kill
+		resumed          string // all are killed, and the close is cancelled before it goes on: it "waits" for a place, or the app is "away"
 	}{
 		{name: "half made"},
-		{name: "half made, all killed before it ended", killed: true},
+		{name: "half made, all killed before it ended", killed: true, said: "1 uncommitted path(s): commit or discard them first"},
+		{name: "half made, all killed before it ended, then changed by somebody", killed: true, edit: "made", said: "1 uncommitted path(s): commit or discard them first"},
 		{name: "half made, and a restart since", restart: true},
 		{name: "half made, then changed by somebody", edit: "made", said: "1 uncommitted path(s): commit or discard them first"},
 		{name: "half made beside a change of somebody", edit: "other", said: "2 uncommitted path(s): commit or discard them first"},
 		{name: "killed before it noted them", slow: true, said: "1 uncommitted path(s): commit or discard them first"},
 		{name: "killed before it noted them, then changed by somebody", slow: true, edit: "made", said: "1 uncommitted path(s): commit or discard them first"},
+		{name: "cancelled in the list after a restart", resumed: "waits", said: "1 uncommitted path(s): commit or discard them first"},
+		{name: "cancelled in the list after a restart, then changed by somebody", resumed: "waits", edit: "made", said: "1 uncommitted path(s): commit or discard them first"},
+		{name: "cancelled before its command after a restart, then changed by somebody", resumed: "away", edit: "made", said: "1 uncommitted path(s): commit or discard them first"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -648,7 +653,7 @@ func TestGeneratedFilesOfACancelledClose(t *testing.T) {
 			if tc.killed || tc.slow {
 				gen = "trap '' TERM; " + strings.Replace(gen, "sleep 30", "while [ -d "+out+" ]; do sleep 0.05; done", 1)
 			}
-			section := fmt.Sprintf(`{"flow":1,"full":"true","checks":{"unit":{"run":"echo x >> %s/unit","when":["change"]}},"generated":[{"run":%q,"files":["made"]}]}`, out, gen)
+			section := fmt.Sprintf(`{"flow":1,"full":"true","checks":{"unit":{"run":"echo x >> %[1]s/unit","when":["change"]},"long":{"run":"while [ -e %[1]s/long ]; do sleep 0.02; done","when":["nothing"]}},"generated":[{"run":%[2]q,"files":["made"]}]}`, out, gen)
 			dir := branch(t, section, map[string]string{"made": "whole\n", "other": "theirs\n"})
 			a := newApp(t, dir, section)
 			if tc.slow {
@@ -664,8 +669,24 @@ func TestGeneratedFilesOfACancelledClose(t *testing.T) {
 				a.env = []string{"PATH=" + bin + ":" + os.Getenv("PATH")}
 			}
 			p := startProcess(t, a, data)
+			if tc.resumed == "waits" {
+				write(t, out, map[string]string{"long": ""})
+				t.Cleanup(func() { os.Remove(out + "/long") })
+				p.ask(t, "check", dir, map[string]any{"only": "long"})
+			}
 			run := p.ask(t, "close", dir, nil)
 			eventually(t, "the command runs", func() bool { return exists(out + "/ready") })
+			if tc.resumed != "" {
+				p.end(t, syscall.SIGKILL, false)
+				a.set(func() {
+					if tc.resumed == "waits" {
+						a.settings = func(w http.ResponseWriter) { fmt.Fprint(w, `{"values":{"parallel":"1"}}`) }
+					} else {
+						a.down = func(path string) bool { return path == "workspaces/w1/project" }
+					}
+				})
+				p = startProcess(t, a, data)
+			}
 			if tc.slow {
 				write(t, out, map[string]string{"slow": ""})
 			}
@@ -676,6 +697,13 @@ func TestGeneratedFilesOfACancelledClose(t *testing.T) {
 				p = startProcess(t, a, data)
 			} else {
 				p.ask(t, "cancel", dir, map[string]any{"run": run.ID})
+			}
+			if tc.resumed != "" {
+				if noted, err := os.ReadFile(filepath.Join(data, "runs", run.ID+".generating")); err != nil || len(noted) != 0 {
+					t.Fatalf("the close went on before it was cancelled: %q %v", noted, err)
+				}
+				a.set(func() { a.down = nil })
+				os.Remove(out + "/long")
 			}
 			write(t, out, map[string]string{"go": ""})
 			os.Remove(out + "/slow")
@@ -694,7 +722,7 @@ func TestGeneratedFilesOfACancelledClose(t *testing.T) {
 			if b, _ := os.ReadFile(filepath.Join(dir, tc.edit)); tc.edit != "" && string(b) != "mine" {
 				t.Fatalf("somebody's change was lost: %q", b)
 			}
-			if left := entriesOf(filepath.Join(data, "runs")); len(left) != 2 {
+			if left := entriesOf(filepath.Join(data, "runs")); len(left) != 2+btoi(tc.resumed == "waits") {
 				t.Fatalf("left in runs: %v", left)
 			}
 		})

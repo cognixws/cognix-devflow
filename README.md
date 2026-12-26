@@ -312,8 +312,9 @@ already passed stay valid for the same content. COGNIX[WS] cannot stop a review
 that a close asked for: it goes on, and the next close of the same commit reads
 it, whatever it says. If the close was writing generated files, the next close
 of that checkout writes them again, unless somebody changed them. A close that
-had to be killed may not have noted what they looked like. The next one then
-leaves them alone, says that there are uncommitted files and ends.
+was killed, or cancelled before it went on after a restart, may not have noted
+what they looked like. The next one then leaves them alone, says that there are
+uncommitted files and ends.
 
 ### Independent review
 

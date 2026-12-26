@@ -315,8 +315,12 @@ func decisions(in Input, written []string) []Finding {
 }
 
 // Regenerate runs the contract's generators again after a stop cut one, which
-// can leave the files it writes half made.
+// can leave the files it writes half made. Stopped before it starts, it leaves
+// what file says: the files are not its own work.
 func Regenerate(ctx context.Context, repo *gitx.Repo, c *contract.Contract, file string) {
+	if ctx.Err() != nil {
+		return
+	}
 	defer mark(ctx, repo, file)()
 	for _, g := range c.Generated {
 		_, _ = generate(ctx, repo.Root, g.Run)

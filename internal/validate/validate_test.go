@@ -142,6 +142,27 @@ func TestChangelogAndDecisions(t *testing.T) {
 	}
 }
 
+// Stopped before it starts, it wrote nothing, and says nothing of the files.
+func TestRegenerateStoppedBeforeItStarts(t *testing.T) {
+	f := newFixture(t, map[string]string{"made": "whole\n"})
+	f.write(map[string]string{"made": "mine"})
+	mark := filepath.Join(t.TempDir(), "mark")
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	for _, said := range []string{"", "noted"} {
+		if err := os.WriteFile(mark, []byte(said), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		Regenerate(ctx, f.repo, &contract.Contract{Generated: []contract.Generated{{Run: "echo whole > made"}}}, mark)
+		if got, _ := os.ReadFile(mark); string(got) != said {
+			t.Errorf("the mark said %q and now %q", said, got)
+		}
+		if b, _ := os.ReadFile(filepath.Join(f.dir, "made")); string(b) != "mine" {
+			t.Errorf("it wrote %q", b)
+		}
+	}
+}
+
 func TestDiffCheckAndGenerated(t *testing.T) {
 	sec := `{"flow":1,"generated":[{"run":"echo v2 > gen.txt","files":["gen.txt"]}]}`
 	f := newFixture(t, map[string]string{"gen.txt": "v1\n"})

@@ -154,24 +154,23 @@ func (s *server) generatingPath(id string) string {
 
 // adoptGenerated gives a close the mark that a cancelled one of its checkout
 // left while it wrote the generated files. It can then write them again, as a
-// close that a restart cut does.
+// close that a restart cut does. An empty mark is not given: that close was
+// killed, or cancelled before it went on after a restart, and nobody noted what
+// the files looked like. Somebody can have changed them since, so without a mark
+// the next close leaves them alone.
 func (s *server) adoptGenerated(run *Run) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, old := range s.runs {
-		if old.State == "cancelled" && old.WorkDir == run.WorkDir {
-			_ = os.Rename(s.generatingPath(old.ID), s.generatingPath(run.ID))
+		if old.State != "cancelled" || old.WorkDir != run.WorkDir {
+			continue
 		}
-	}
-}
-
-// unnoted is for a cancelled close that had to be killed before it noted what
-// the generated files looked like. Nobody can tell them from what somebody
-// changes from now on, so the next close leaves them alone.
-func (s *server) unnoted(id string) {
-	path := s.generatingPath(id)
-	if left, err := os.ReadFile(path); err == nil && len(left) == 0 {
-		_ = os.WriteFile(path, []byte("unknown"), 0o600)
+		mark := s.generatingPath(old.ID)
+		if noted, err := os.ReadFile(mark); err != nil || len(noted) == 0 {
+			_ = os.Remove(mark)
+			continue
+		}
+		_ = os.Rename(mark, s.generatingPath(run.ID))
 	}
 }
 
@@ -293,7 +292,6 @@ func (s *server) runChild(id string, cmd *exec.Cmd) (cut bool, err error) {
 	// next one in this checkout.
 	group.Abandoned(s.recordsDir(), who)
 	if s.isCancelled(id) {
-		s.unnoted(id)
 		return true, nil
 	}
 	if !wasStopped(err) {

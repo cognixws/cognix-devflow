@@ -1,5 +1,5 @@
 - A check or close asked for while Dev flow restarts goes to the end of the list. It could pass one that already waited. A run moved with **Next** in those seconds keeps its new place.
-- After a cancelled close that had to be killed while it wrote generated files, the next close no longer writes over what somebody changed since. It says that there are uncommitted files and ends.
+- After a cancelled close that was killed while it wrote generated files, or was cancelled before it went on after a restart, the next close no longer writes over what somebody changed since. It says that there are uncommitted files and ends.
 - Cancelling a second close of a branch no longer hides an earlier one that passed: the branch is still offered as ready to land.
 - The answer to Cancel or Next on a land says that the person can move or stop it only in a project with a land queue.
 - The question that asks you to trust the settings names the time limit also when the full gate, or a check, is new.
