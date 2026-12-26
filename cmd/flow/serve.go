@@ -73,6 +73,7 @@ type server struct {
 	places         int                // checks and closes that run at once
 	askPause       time.Duration      // 0: askAgain
 	taken          int                // how many of them run
+	workNews       chan struct{}      // a run started, moved or ended; see work.go
 	waiting        []*Run             // the checks and closes that wait, in order
 	active         map[string]*active // the runs that have not ended
 	mu             sync.Mutex
@@ -113,7 +114,7 @@ func cmdServe(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	s := &server{data: *data, exe: exe, places: *parallel, runs: map[string]*Run{}, done: map[string]chan struct{}{}}
+	s := &server{data: *data, exe: exe, places: *parallel, workNews: make(chan struct{}, 1), runs: map[string]*Run{}, done: map[string]chan struct{}{}}
 	s.life, s.end = context.WithCancel(context.Background())
 	s.life = group.With(s.life, group.Life{Records: s.recordsDir(), End: s.end})
 	if err := os.MkdirAll(s.runDir(), 0o755); err != nil {
@@ -152,6 +153,9 @@ func cmdServe(args []string, stdout io.Writer) error {
 			s.places = 1
 			go s.askPlaces(host)
 		}
+	}
+	if host := hostapi.FromEnv(); host != nil {
+		go newWork(s, host).show(s.life)
 	}
 	info := serveInfo{Port: ln.Addr().(*net.TCPAddr).Port, Token: s.token, PID: os.Getpid()}
 	b, _ := json.Marshal(info)
@@ -702,6 +706,7 @@ func envInt(k string, def int) int {
 // announce tells open Dev flow pages a run started or ended, so they read
 // again instead of waiting for their next look.
 func (s *server) announce(run *Run) {
+	s.tellWork()
 	if h := hostapi.FromEnv(); h != nil {
 		s.mu.Lock()
 		data := map[string]any{"id": run.ID, "kind": run.Kind, "state": run.State, "workDir": run.WorkDir}

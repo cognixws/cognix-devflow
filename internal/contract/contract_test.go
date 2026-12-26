@@ -150,6 +150,17 @@ func TestWaitLine(t *testing.T) {
 	}
 }
 
+func TestWorkLine(t *testing.T) {
+	if c, err := Parse([]byte(`{"flow":1,"workLine":"node line.mjs --json"}`)); err != nil || c.WorkLine != "node line.mjs --json" {
+		t.Errorf("%v %+v", err, c)
+	}
+	for _, section := range []string{`{"flow":1,"workLine":"a\nb"}`, `{"flow":1,"workLine":" "}`} {
+		if _, err := Parse([]byte(section)); err == nil || !strings.Contains(err.Error(), "workLine must be one line") {
+			t.Errorf("%s: %v", section, err)
+		}
+	}
+}
+
 func TestFullTimeLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name, section string

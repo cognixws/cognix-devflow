@@ -207,6 +207,7 @@ func describeTrustChanges(old, current *contract.Contract) string {
 	}
 	compare("Land command", old.Land, current.Land)
 	compare("Full check command", old.Full, current.Full)
+	compare("Command that lists the project's line for heavy work", old.WorkLine, current.WorkLine)
 	limit := func(c *contract.Contract) int { return contract.Check{TimeoutMin: c.FullTimeoutMin}.Limit() }
 	if before, after := limit(old), limit(current); old.Full != "" && current.Full != "" && before != after {
 		changes = append(changes, fmt.Sprintf("Full check time limit changed from %d to %d minutes.", before, after))

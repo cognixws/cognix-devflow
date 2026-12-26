@@ -53,6 +53,7 @@ type progress struct {
 	Since time.Time `json:"since"`
 	Log   string    `json:"log"`
 	Line  string    `json:"line,omitempty"` // the last one of the log, in answers only
+	whole string    // that line, not cut
 }
 
 // at says which check the run is at, for the background process to read. ""
@@ -93,7 +94,8 @@ func (s *server) now(run *Run) *progress {
 	if err != nil || json.Unmarshal(b, &p) != nil || p.Check == "" {
 		return nil
 	}
-	p.Line = lastLine(p.Log)
+	p.whole = wholeLastLine(p.Log)
+	p.Line = clip(p.whole, maxLine)
 	return &p
 }
 
@@ -114,9 +116,12 @@ const maxLine = 200
 // Terminal sequences: colours and cursor moves, titles, and the short ones.
 var terminalCodes = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(\x07|\x1b\\\\)?|\x1b[ -/]*[0-~]")
 
-// lastLine is the last line of a log with text in it, cut to maxLine. The first
-// line of a log only repeats the command.
-func lastLine(path string) string {
+// lastLine is wholeLastLine cut to maxLine.
+func lastLine(path string) string { return clip(wholeLastLine(path), maxLine) }
+
+// wholeLastLine is the last line of a log with text in it. The first line of a
+// log only repeats the command.
+func wholeLastLine(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
@@ -151,7 +156,7 @@ func lastLine(path string) string {
 			return r
 		}, terminalCodes.ReplaceAllString(strings.ToValidUTF8(lines[i], ""), ""))
 		if line = strings.TrimSpace(line); line != "" {
-			return clip(line, maxLine)
+			return line
 		}
 	}
 	return ""

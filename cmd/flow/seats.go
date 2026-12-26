@@ -19,6 +19,7 @@ const (
 	placesSetting = "parallel" // in picode-extension.json, with the same choices
 	defaultPlaces = 2
 	mostPlaces    = 6
+	mostLent      = 12 // runs that lend their place at once: words that are in every line must not free every place
 )
 
 // placesIn is the person's choice. Anything else than one of the choices is the
@@ -93,7 +94,7 @@ func (s *server) follow(run *Run, words string) (end func()) {
 			select {
 			case <-tick.C:
 				at := s.now(run)
-				s.lend(run.ID, at != nil && strings.Contains(at.Line, words))
+				s.lend(run.ID, at != nil && strings.Contains(at.whole, words))
 			case <-ctx.Done():
 				s.lend(run.ID, false)
 				return
@@ -101,6 +102,16 @@ func (s *server) follow(run *Run, words string) (end func()) {
 		}
 	}()
 	return func() { cancel(); <-ended }
+}
+
+// lentNow counts the runs without their place; under mu.
+func (s *server) lentNow() (n int) {
+	for _, a := range s.active {
+		if a.lent {
+			n++
+		}
+	}
+	return n
 }
 
 // lend gives the place of a run back when it only waits, and takes one again
@@ -115,7 +126,7 @@ func (s *server) lend(id string, waits bool) {
 	case !waits:
 		a.lent, a.place = false, true
 		s.taken++
-	case a.place:
+	case a.place && s.lentNow() < mostLent:
 		a.lent = true
 		started = s.giveBack(a)
 	}

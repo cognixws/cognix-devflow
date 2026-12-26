@@ -222,7 +222,8 @@ processes or steal a live credential.
 ### The order of checks and closes
 
 The checks and closes of every workspace on the computer are one list, in the
-order they were asked for, and two of them run at a time. `check`, `close` and
+order they were asked for, and two of them run at a time unless you choose
+another number. `check`, `close` and
 `wait` say which place a waiting one has. Lands are not in the list. The lands
 of one repository wait for each other, and for nothing else.
 
@@ -246,7 +247,39 @@ line follows, the run goes on without waiting again:
 | It ends or is cancelled while it waits | Nothing changes: it had no place |
 | A restart cuts it while it waits | It goes on before the ones in the list |
 | The contract on its branch has other words than the trusted one | The trusted one counts |
+| Twelve runs lend their place already | It keeps its place, so words that are in every line cannot free all of them |
 | It waits for the review | It keeps its place |
+
+## Heavy work in the status bar
+
+COGNIX[WS] shows in its status bar what runs and what waits on this computer.
+Dev flow gives it the checks, closes and lands of every project where it is on.
+
+A project with a line of its own knows more: it also has what agents and people
+typed by hand. Name the command that lists it in `workLine`, and those rows are
+shown instead of Dev flow's:
+
+```json
+{ "workLine": "node scripts/gate-line.mjs --json" }
+```
+
+It prints one object. `running` and `waiting` have `id`, `tree` and `since` in
+each row, and can have `kind` (`land`, `close`, `release` or `other`) and
+`label`. A row that waits can also have `why`, `place` and `quiet`:
+
+```json
+{ "v": 1,
+  "running": [{ "id": "1", "tree": "login-page", "kind": "close", "since": "2026-12-25T10:00:00Z" }],
+  "waiting": [{ "id": "2", "tree": "docs", "since": "2026-12-25T10:02:00Z", "place": 1, "why": "slot" }] }
+```
+
+| Condition | Result |
+|---|---|
+| The project's file is not trusted, or a branch has another command | The trusted file counts; without one, Dev flow's own runs are shown |
+| Something runs or waits | The command runs every 8 seconds, in the main checkout |
+| The line is empty | Every 15 seconds, and when a check, close or land starts or ends |
+| It fails, prints something else or takes more than 2 seconds | No rows of that line, and one line in Dev flow's log. Old rows are never kept |
+| Several workspaces have the same repository and command | It runs once |
 
 So a check must print something when its wait ends. If it stays silent, it runs
 beside the others without a place.
@@ -496,6 +529,7 @@ Add a section to `.picode.json` at the root of your repository:
 | `checks.<name>.timeoutMin` | How many minutes the check has, 1 to 240 (default 45). Out of time, it is killed and does not pass |
 | `full` | The full gate's command; without it the full gate is every check. With it, no check can be named `full` |
 | `fullTimeoutMin` | How many minutes the `full` command has, 1 to 240 (default 45). Only beside `full`. Dev flow 0.24 and earlier refuse a contract that has it |
+| `workLine` | A command that prints the project's own line for heavy work as JSON, for the status bar: see [Heavy work in the status bar](#heavy-work-in-the-status-bar). Dev flow 0.26 and earlier refuse a contract that has it |
 | `waitLine` | Words in the last line of a check while its command only waits in a line the project keeps itself, for example `": waiting"`: at most 100 characters, with no tab and no space around them. The run lends its place meanwhile: see [The order of checks and closes](#the-order-of-checks-and-closes). Dev flow 0.25 and earlier refuse a contract that has it |
 | `everything` | Paths whose change runs the full gate (lock files, the build file, this contract) |
 | `rules` | `when` + `need` (touching these needs one of those; owed before landing) or `refuse` + `unless` (these may not be committed); `why` is the sentence shown |

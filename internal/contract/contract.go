@@ -171,6 +171,7 @@ type Contract struct {
 	Full           string           `json:"full,omitempty"`
 	FullTimeoutMin int              `json:"fullTimeoutMin,omitempty"` // absent or 0: 45
 	WaitLine       string           `json:"waitLine,omitempty"`       // in the last line of a check that only waits in the project's own line
+	WorkLine       string           `json:"workLine,omitempty"`       // prints the project's own line for heavy work, as JSON
 	Everything     []string         `json:"everything,omitempty"`
 	Rules          []Rule           `json:"rules,omitempty"`
 	Generated      []Generated      `json:"generated,omitempty"`
@@ -458,6 +459,9 @@ func (c *Contract) validate() error {
 	// words that have them would never be found.
 	if w := c.WaitLine; w != "" && (w != strings.TrimSpace(w) || strings.ContainsFunc(w, unicode.IsControl) || utf8.RuneCountInString(w) > 100) {
 		return errors.New("waitLine must be words of one line, at most 100 characters, with no tab and no space around them")
+	}
+	if c.WorkLine != "" && !oneLine(c.WorkLine) {
+		return errors.New("workLine must be one line")
 	}
 	if err := globs("everything", c.Everything); err != nil {
 		return err

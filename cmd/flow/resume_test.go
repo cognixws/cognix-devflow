@@ -75,10 +75,12 @@ func newApp(t *testing.T, dir, section string) *app {
 			a.mu.Lock()
 		case path == "workspaces":
 			writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: a.dir, ExtensionOn: true}}})
+		case path == "heavy-work":
+			w.WriteHeader(204)
 		case path == "work/streams":
 			writeJSON(w, map[string]any{"streams": append([]hostapi.WorkStream{{WorkspaceID: "w1", Branch: "feature", AgentID: "a1", AgentName: "Leticia"}}, a.streams...)})
 		case path == "me":
-			writeJSON(w, hostapi.Identity{APIVersion: 40})
+			writeJSON(w, hostapi.Identity{APIVersion: 41})
 		case path == "agents":
 			writeJSON(w, map[string]any{"agents": []hostapi.Agent{{ID: "a1", WorkDir: a.dir}}})
 		case path == "checks":

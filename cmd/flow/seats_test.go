@@ -194,6 +194,27 @@ func TestAWaitingRunLendsItsPlace(t *testing.T) {
 	is(s, "then the next one has it", 2, "d e")
 }
 
+// Words that are in every line lend every place, so there is an end to it.
+func TestOnlySoManyLendTheirPlace(t *testing.T) {
+	t.Setenv("PICODE_URL", "")
+	runs := make([]*Run, mostLent+4)
+	for i := range runs {
+		runs[i] = &Run{ID: fmt.Sprintf("r%02d", i), Kind: "check"}
+	}
+	s := held(t, 1, runs...)
+	for _, run := range runs {
+		s.lend(run.ID, true)
+	}
+	if s.taken != 1 || len(s.waiting) != 3 {
+		t.Fatalf("%d places taken and %d wait, not 1 and 3", s.taken, len(s.waiting))
+	}
+	s.leave("r00")
+	s.lend(runs[mostLent].ID, true)
+	if s.taken != 1 || len(s.waiting) != 2 {
+		t.Fatalf("after one ended: %d places taken and %d wait, not 1 and 2", s.taken, len(s.waiting))
+	}
+}
+
 func TestOnlyTheTrustedContractSaysHowAWaitLooks(t *testing.T) {
 	section := json.RawMessage(`{"flow":1,"waitLine":": waiting"}`)
 	for _, tc := range []struct {
@@ -212,6 +233,9 @@ func TestOnlyTheTrustedContractSaysHowAWaitLooks(t *testing.T) {
 	}
 	old, changed := &contract.Contract{}, &contract.Contract{WaitLine: ": waiting"}
 	if got := describeTrustChanges(old, changed); !strings.Contains(got, `has ": waiting" in it`) {
+		t.Error(got)
+	}
+	if got := describeTrustChanges(old, &contract.Contract{WorkLine: "node line.mjs"}); !strings.Contains(got, "Command that lists the project's line") || !strings.Contains(got, "node line.mjs") {
 		t.Error(got)
 	}
 	if got := describeTrustChanges(changed, old); !strings.Contains(got, "will keep its place while it only waits") {
@@ -248,8 +272,8 @@ func TestTheLastLineDecides(t *testing.T) {
 	until("b has the place of a", 1, "c")
 	add("gate: go")
 	until("a goes on beside b", 2, "c")
-	add("gate: waiting for another slot")
-	until("a waits again", 1, "c")
+	add("gate: behind " + strings.Repeat("a-long-name ", 30) + ": waiting")
+	until("a waits again, and says so past what an answer shows of a line", 1, "c")
 	end()
 	if s.taken != 2 || s.line(t) != "c" {
 		t.Fatalf("a command that ended while it waited leaves its run without a place: %d taken, %q waits", s.taken, s.line(t))

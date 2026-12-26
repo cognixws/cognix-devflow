@@ -229,9 +229,35 @@ func (c *Client) Publish(name string, data any) error {
 	return c.send(context.Background(), "/api/ext/v1/events", map[string]any{"name": name, "data": data})
 }
 
+// WorkRow is one row of the app's Heavy work item (heavy-work:report).
+type WorkRow struct {
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`  // land, close, release, other
+	State   string `json:"state"` // running, waiting
+	Name    string `json:"name"`
+	Label   string `json:"label,omitempty"`
+	Project string `json:"project,omitempty"`
+	Since   string `json:"since"`
+	Why     string `json:"why,omitempty"`
+	Place   int    `json:"place,omitempty"`
+	Quiet   bool   `json:"quiet,omitempty"`
+}
+
+// ShowWork replaces the rows this extension shows in the app's status bar.
+func (c *Client) ShowWork(ctx context.Context, rows []WorkRow) error {
+	if rows == nil {
+		rows = []WorkRow{}
+	}
+	return c.sendAs(ctx, "PUT", "/api/ext/v1/heavy-work", map[string]any{"rows": rows})
+}
+
 func (c *Client) send(ctx context.Context, path string, data any) error {
+	return c.sendAs(ctx, "POST", path, data)
+}
+
+func (c *Client) sendAs(ctx context.Context, method, path string, data any) error {
 	b, _ := json.Marshal(data)
-	req, err := http.NewRequestWithContext(ctx, "POST", c.base+path, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(b))
 	if err != nil {
 		return err
 	}

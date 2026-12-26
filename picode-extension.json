@@ -3,7 +3,7 @@
   "formerly": ["picode-devflow"],
   "name": "Dev flow",
   "version": "0.26.0",
-  "apiVersion": 40,
+  "apiVersion": 41,
   "publisher": "COGNIX[WS]",
   "description": "The development flow for any stack: one worktree per agent, the checks each change needs, an independent review, a close that lists what is still owed, handoff notes, debts and decision records. Your project binds it to its own commands in .picode.json.",
   "icon": "icons/devflow.svg",
@@ -351,7 +351,8 @@
     "inbox:write",
     "checks:request",
     "checks:provide",
-    "checks:report"
+    "checks:report",
+    "heavy-work:report"
   ],
   "ui": {
     "pages": [
