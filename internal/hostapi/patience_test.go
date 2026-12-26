@@ -59,7 +59,7 @@ func TestPatientClient(t *testing.T) {
 			defer srv.Close()
 			c := &Client{base: srv.URL, token: "t", http: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}}
 			if !tc.plain {
-				c = c.Patient()
+				c = c.Patient(context.Background())
 			}
 			var err error
 			started := time.Now()
@@ -107,7 +107,7 @@ func TestPatientClient(t *testing.T) {
 		if _, err := c.RequestCheck("review", "a1", "head", false); err == nil {
 			t.Fatal("the plain client waited")
 		}
-		if run, err := c.Patient().RequestCheck("review", "a1", "head", false); err != nil || run.ID != "review_1" || starts.Load() != 1 {
+		if run, err := c.Patient(context.Background()).RequestCheck("review", "a1", "head", false); err != nil || run.ID != "review_1" || starts.Load() != 1 {
 			t.Fatalf("%+v %v, %d starts", run, err, starts.Load())
 		}
 	})
@@ -116,7 +116,7 @@ func TestPatientClient(t *testing.T) {
 		srv := httptest.NewTLSServer(http.NotFoundHandler())
 		defer srv.Close()
 		srv.Config.ErrorLog = nil
-		c := (&Client{base: srv.URL, token: "t", http: &http.Client{}}).Patient()
+		c := (&Client{base: srv.URL, token: "t", http: &http.Client{}}).Patient(context.Background())
 		if _, err := c.Providers("w1"); err == nil || errors.Is(err, ErrAway) { // away is what it says after waiting
 			t.Fatal(err)
 		}
@@ -127,13 +127,58 @@ func TestPatientClient(t *testing.T) {
 		defer srv.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 		defer cancel()
-		c := (&Client{base: srv.URL, token: "t", http: &http.Client{}}).Patient()
+		c := (&Client{base: srv.URL, token: "t", http: &http.Client{}}).Patient(context.Background())
 		if _, err := c.ReadCheck(ctx, "review", "review_1"); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
 		}
 	})
 
-	if (*Client)(nil).Patient() != nil {
+	t.Run("the run's end ends the wait, not a request that left", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				cut(w)
+				return
+			}
+			time.Sleep(120 * time.Millisecond)
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(`{"run":{"id":"review_1"}}`))
+		}))
+		defer srv.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer cancel()
+		c := (&Client{base: srv.URL, token: "t", http: &http.Client{}}).Patient(ctx)
+		if run, err := c.RequestCheck("review", "a1", "head", false); err != nil || run.ID != "review_1" {
+			t.Fatalf("a review the app began was lost: %+v %v", run, err)
+		}
+		if _, err := c.Providers("w1"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("only the time without an answer is waited", func(t *testing.T) {
+		var tries atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tries.Add(1) <= 3 {
+				time.Sleep(20 * time.Millisecond)
+				cut(w)
+				return
+			}
+			time.Sleep(150 * time.Millisecond)
+			w.Write([]byte(`{"providers":["review"]}`))
+		}))
+		defer srv.Close()
+		c := (&Client{base: srv.URL, token: "t", http: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}}).Patient(context.Background())
+		for range 2 {
+			if _, err := c.Providers("w1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if w := c.Waited(); w < 60*time.Millisecond || w > 150*time.Millisecond {
+			t.Fatalf("waited %s for three misses of 20 ms; the two answers took 150 ms each", w)
+		}
+	})
+
+	if (*Client)(nil).Patient(context.Background()) != nil {
 		t.Error("no app, but a patient client")
 	}
 	Patience = 2 * time.Minute

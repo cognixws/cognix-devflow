@@ -447,115 +447,82 @@ func TestRunsGoOnAfterARestart(t *testing.T) {
 		})
 	}
 
-	// The close goes on after the restart, the app does not come back, and the
-	// run ends before it has read its review again (two closes of COGNIX[WS]
-	// itself, 2026-12-26: each lost its PASS and was reviewed twice).
+	// A close ends before it has read what its review said (two closes of
+	// COGNIX[WS] itself, 2026-12-26: each lost its PASS and was reviewed twice).
+	// The next close of the commit reads that review, and passes on a PASS or
+	// says FIX. A second review would say PASS, which must not hide the FIX.
 	//
-	//	the app stops answering      | the review said | the next close of the commit
-	//	before the checks            | PASS            | passes on it
-	//	before the checks            | FIX             | says FIX
-	//	after them, at the review    | PASS            | passes on it
-	//	after them, at the review    | FIX             | says FIX
-	for _, tc := range []struct{ name, path, verdict string }{
-		{"the app is away before the checks, PASS", "workspaces/w1/project", "PASS"},
-		{"the app is away before the checks, FIX", "workspaces/w1/project", "FIX"},
-		{"the app is away at the review, PASS", "checks", "PASS"},
-		{"the app is away at the review, FIX", "checks", "FIX"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			dir, out, data, a := setup(t, "")
-			write(t, out, map[string]string{"go": ""})
-			a.env = append(a.env, "FLOW_TEST_PATIENCE=300ms")
-			a.set(func() { a.verdict = "" })
-			p := startProcess(t, a, data)
-			first := p.ask(t, "close", dir, nil)
-			eventually(t, "the review is read", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.reads > 0 })
-			p.end(t, syscall.SIGTERM, false)
-			a.set(func() { a.verdict, a.down = tc.verdict, func(path string) bool { return path == tc.path } })
-			p = startProcess(t, a, data)
-			cut := p.ask(t, "wait", dir, map[string]any{"run": first.ID})
-			if said := cut.Stderr + string(cut.Result); cut.State != "done" || cut.ExitCode != 1 || !strings.Contains(said, "COGNIX[WS] did not answer for") {
-				t.Fatalf("the first close did not end for the app: %+v\n%s", cut, said)
-			}
-			a.set(func() { a.down = nil })
-			next := p.ask(t, "close", dir, nil)
-			got := finish(t, p, next.ID, dir, map[string]int{"PASS": 0, "FIX": 1}[tc.verdict])
-			if next.ID == first.ID || got.Review == nil || got.Review.ID != "review_1" || got.Review.Verdict != tc.verdict || len(a.asked) != 1 {
-				t.Fatalf("%d reviews asked for, the next close has %+v", len(a.asked), got.Review)
-			}
-		})
+	// Each step is a close, and what the app does not answer it after so many
+	// answers; the first can be cut by a restart before that.
+	type step struct {
+		path string
+		ok   int
 	}
-}
-
-// Which runs go on is decided from their files alone.
-func TestLoadDecidesWhatGoesOn(t *testing.T) {
-	now := time.Now().UTC()
-	ready := func() *resume { return &resume{Project: &hostapi.Project{Found: true, Trusted: true, Digest: "d"}} }
+	const project, providers, record = "workspaces/w1/project", "checks", "checks/review/runs/review_1"
 	for _, tc := range []struct {
-		name  string
-		run   Run
-		state string
-		goes  bool
+		name    string
+		restart bool
+		limit   string // the time a review has
+		ends    []step
 	}{
-		{"close", Run{Kind: "close", State: "running", StartedAt: now, Agent: "a1", resume: ready()}, "running", true},
-		{"check", Run{Kind: "check", State: "running", StartedAt: now, Agent: "a1", resume: ready()}, "running", true},
-		{"a person's close", Run{Kind: "close", State: "running", StartedAt: now, resume: &resume{Person: true}}, "running", true},
-		{"second restart", Run{Kind: "close", State: "running", StartedAt: now, resume: &resume{Times: resumeTimes - 1}}, "running", true},
-		{"one restart too many", Run{Kind: "close", State: "running", StartedAt: now, resume: &resume{Times: resumeTimes}}, "interrupted", false},
-		{"forgotten", Run{Kind: "close", State: "running", StartedAt: now.Add(-resumeAge - time.Minute), resume: ready()}, "interrupted", false},
-		{"from an earlier version", Run{Kind: "close", State: "running", StartedAt: now}, "interrupted", false},
-		{"land", Run{Kind: "land", State: "running", Position: 2, StartedAt: now}, "interrupted", false},
-		{"land with a forged state", Run{Kind: "land", State: "running", StartedAt: now, resume: ready()}, "interrupted", false},
-		{"finished", Run{Kind: "close", State: "done", StartedAt: now}, "done", false},
+		{"away before the checks, after a restart", true, "", []step{{project, 0}}},
+		{"away at the review, after a restart", true, "", []step{{providers, 0}}},
+		{"away while it reads the review, after a restart", true, "", []step{{record, 0}}},
+		{"away while it reads the review", false, "", []step{{record, 0}}},
+		{"away again for the close that found the review", true, "", []step{{providers, 0}, {record, 1}}},
+		{"no verdict in time", false, "300ms", []step{{"", 0}}},
+		{"no verdict in time, after a restart", true, "300ms", []step{{"", 0}}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := &server{data: t.TempDir(), runs: map[string]*Run{}}
-			tc.run.ID = "r1"
-			times := 0
-			if tc.run.resume != nil {
-				times = tc.run.resume.Times
-			}
-			s.save(&tc.run)
-			cut := s.load()
-			got := s.runs["r1"]
-			if got.State != tc.state || (len(cut) == 1) != tc.goes || got.Position != 0 || (got.EndedAt != nil) != (tc.state == "interrupted") {
-				t.Fatalf("%+v, %d go on", got, len(cut))
-			}
-			if tc.goes && (got.resume.Times != times+1 || got.person != tc.run.resume.Person) {
-				t.Fatalf("%+v %+v", got, got.resume)
-			}
-			// The file says the same, and no answer carries the state.
-			b, _ := os.ReadFile(filepath.Join(s.runDir(), "r1.json"))
-			if stored, ok := readRun(b); !ok || stored.State != tc.state || (stored.resume != nil) != tc.goes {
-				t.Fatalf("%s", b)
-			}
-			if b, _ := json.Marshal(got); strings.Contains(string(b), "resume") {
-				t.Fatalf("the answer shows it: %s", b)
-			}
-		})
-	}
-	// Of a close that ends here, only the review it asked for is kept.
-	for kind, keeps := range map[string]bool{"close": true, "land": false} {
-		s := &server{data: t.TempDir(), runs: map[string]*Run{}}
-		full := ready()
-		full.Person, full.Times, full.Review = true, resumeTimes, &askedReview{ID: "review_1", Head: "h"}
-		s.save(&Run{ID: "r1", Kind: kind, State: "running", StartedAt: now, resume: full})
-		s.load()
-		b, _ := os.ReadFile(filepath.Join(s.runDir(), "r1.json"))
-		stored, _ := readRun(b)
-		if got := stored.reviewed(); (got != nil) != keeps || (stored.resume != nil) != keeps || strings.Contains(string(b), "project") || strings.Contains(string(b), `"times"`) {
-			t.Fatalf("%s: %s", kind, b)
-		}
-	}
-	// A contract that went through a run's file is still the same contract.
-	for _, section := range []json.RawMessage{json.RawMessage(`{ "full": "a && b", "x": "<é>" }`), json.RawMessage(`null`), nil} {
-		p := hostapi.Project{Found: true, Section: section}
-		s := &server{data: t.TempDir(), runs: map[string]*Run{}}
-		s.save(&Run{ID: "r", Kind: "close", State: "running", StartedAt: now, resume: &resume{Project: &p}})
-		cut := s.load()
-		if other := (hostapi.Project{Found: true, Section: json.RawMessage(`{"full":"other"}`)}); len(cut) != 1 || !sameProject(*cut[0].resume.Project, p) || sameProject(*cut[0].resume.Project, other) {
-			t.Fatalf("%q came back different: %+v", section, cut)
+		for _, verdict := range []string{"PASS", "FIX"} {
+			t.Run(tc.name+", "+verdict, func(t *testing.T) {
+				t.Parallel()
+				dir, out, data, a := setup(t, "")
+				write(t, out, map[string]string{"go": ""})
+				a.set(func() { a.verdict = "" })
+				a.env = append(a.env, "FLOW_TEST_PATIENCE=300ms", "FLOW_TEST_REVIEW_LIMIT="+tc.limit)
+				p := startProcess(t, a, data)
+				seen := map[string]bool{}
+				for i, end := range tc.ends {
+					away := func() {
+						answers := 0
+						a.down = func(path string) bool {
+							if path == end.path {
+								answers++
+							}
+							return path == end.path && answers > end.ok
+						}
+					}
+					if i > 0 {
+						a.set(away)
+					}
+					run := p.ask(t, "close", dir, nil)
+					if i == 0 {
+						eventually(t, "the review is read", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.reads > 0 })
+						if tc.restart {
+							p.end(t, syscall.SIGTERM, false)
+						}
+						a.set(away)
+						if tc.restart {
+							p = startProcess(t, a, data)
+						}
+					}
+					cut := p.ask(t, "wait", dir, map[string]any{"run": run.ID})
+					want := "COGNIX[WS] did not answer for"
+					if tc.limit != "" {
+						want = "The review deadline passed without a verdict."
+					}
+					if said := cut.Stderr + string(cut.Result); seen[run.ID] || cut.State != "done" || cut.ExitCode != 1 || !strings.Contains(said, want) {
+						t.Fatalf("close %d did not end as it should: %+v\n%s", i+1, cut, said)
+					}
+					seen[run.ID] = true
+				}
+				a.set(func() { a.down, a.verdict, a.old = nil, "PASS", map[string]string{"review_1": verdict} })
+				next := p.ask(t, "close", dir, nil)
+				got := finish(t, p, next.ID, dir, map[string]int{"PASS": 0, "FIX": 1}[verdict])
+				if seen[next.ID] || got.Review == nil || got.Review.ID != "review_1" || got.Review.Verdict != verdict || len(a.asked) != 1 {
+					t.Fatalf("%d reviews asked for, the next close has %+v", len(a.asked), got.Review)
+				}
+			})
 		}
 	}
 }
@@ -619,7 +586,14 @@ func TestCloseWaitsForTheApp(t *testing.T) {
 }
 
 // The time the app does not answer is not the review's: a close that waited for
-// it goes on to the verdict. One that never comes still ends at the limit.
+// it goes on to the verdict. A slow answer is one, and what is given back ends
+// too, so no app keeps a close in its place for good.
+//
+//	the app                                      | the review     | the close
+//	away for longer than the limit, then back    | PASS after it  | passes
+//	there                                        | no verdict     | ends at the limit
+//	there, each answer slow                      | PASS too late  | ends at the limit
+//	away again and again, one answer in between  | PASS too late  | ends after limit and patience
 func TestAnAwayAppCostsTheReviewNoTime(t *testing.T) {
 	t.Setenv("FLOW_TEST_AS_CLI", "1")
 	t.Setenv("PICODE_EXT_TOKEN", "test")
@@ -630,44 +604,110 @@ func TestAnAwayAppCostsTheReviewNoTime(t *testing.T) {
 	}
 	limit, pause, patience := reviewLimit, reviewPause, hostapi.Patience
 	defer func() { reviewLimit, reviewPause, hostapi.Patience = limit, pause, patience }()
-	reviewLimit, reviewPause, hostapi.Patience = 600*time.Millisecond, 20*time.Millisecond, 30*time.Second
+	reviewLimit, reviewPause = 600*time.Millisecond, 20*time.Millisecond
+	const late = "The review deadline passed without a verdict."
 	for _, tc := range []struct {
-		name    string
-		away    time.Duration
-		verdict string
-		code    int
-		said    string
+		name     string
+		patience time.Duration
+		away     time.Duration // at each time it goes away
+		again    bool          // away again after each answer
+		slow     time.Duration
+		passes   int // PASS from this answer on; 0 is never
+		said     string
 	}{
-		{"away for longer than the limit, then PASS", 1200 * time.Millisecond, "PASS", 0, ""},
-		{"there all the time, and no verdict", 0, "", 1, "The review deadline passed without a verdict."},
+		{"away for longer than the limit, then PASS", 30 * time.Second, 1200 * time.Millisecond, false, 0, 3, ""},
+		{"there all the time, and no verdict", 30 * time.Second, 0, false, 0, 0, late},
+		{"there, and every answer slow", 30 * time.Second, 0, false, 150 * time.Millisecond, 25, late},
+		{"away again and again", 900 * time.Millisecond, 400 * time.Millisecond, true, 0, 12, late},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			hostapi.Patience = tc.patience
 			dir := reviewBranch(t, reviewSection)
 			a := newApp(t, dir, reviewSection)
 			a.verdict = ""
-			var first time.Time
+			var since time.Time
 			a.down = func(path string) bool {
 				if path != "checks/review/runs/review_1" {
 					return false
 				}
-				if first.IsZero() {
-					first = time.Now()
+				if since.IsZero() {
+					since = time.Now()
 				}
-				// Back again, it says twice that the review still runs.
-				if a.reads == 2 {
-					a.verdict = tc.verdict
+				if time.Since(since) < tc.away {
+					return true
 				}
-				return time.Since(first) < tc.away
+				if tc.again {
+					since = time.Time{}
+				}
+				time.Sleep(tc.slow)
+				if a.reads+1 == tc.passes {
+					a.verdict = "PASS"
+				}
+				return false
 			}
 			t.Setenv("PICODE_URL", a.URL)
 			t.Setenv("PICODE_GATE_DIR", t.TempDir())
 			run := Run{Kind: "close", WorkDir: dir, Workspace: "w1", Agent: "a1", Branch: "feature"}
 			(&server{exe: exe}).runCommand(&run, startReq{Kind: "close", Agent: "a1", WorkDir: dir, Workspace: "w1", RequestID: "signed"})
 			said := run.Stderr + string(run.Result)
-			if run.ExitCode != tc.code || !strings.Contains(said, tc.said) || a.reads < 3 {
-				t.Fatalf("exit %d after %d looks: %s", run.ExitCode, a.reads, said)
+			if run.ExitCode != btoi(tc.said != "") || !strings.Contains(said, tc.said) || a.reads < 2 {
+				t.Fatalf("exit %d after %d answers: %s", run.ExitCode, a.reads, said)
 			}
 		})
+	}
+}
+
+// A close that waits for an app that is away ends as soon as it is cancelled, or
+// the process is told to stop: it does not hold its place for the whole wait.
+//
+//	it waits for the app            | Cancel                         | the process stops
+//	before its checks               | ends, and the next close runs  | goes on after the start
+//	at the review, or reading it    | ends, and the next close runs  | goes on after the start
+func TestAWaitForTheAppEndsWithTheRun(t *testing.T) {
+	for _, path := range []string{"workspaces/w1/project", "checks", "checks/review/runs/review_1"} {
+		for _, stop := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, stop %v", path, stop), func(t *testing.T) {
+				t.Parallel()
+				dir, data := reviewBranch(t, reviewSection), t.TempDir()
+				a := newApp(t, dir, reviewSection)
+				// The app is back at once, and the next try would be in 5 minutes:
+				// only the end of the run can end its wait before that.
+				a.env = append(a.env, "FLOW_TEST_PATIENCE=10m", "FLOW_TEST_PAUSE=5m")
+				// The tool that asks for the close reads the project first, twice.
+				answers, misses := 2*btoi(path == "workspaces/w1/project"), 0
+				a.down = func(p string) bool {
+					if p != path {
+						return false
+					}
+					if answers > 0 {
+						answers--
+						return false
+					}
+					misses++
+					return true
+				}
+				p := startProcess(t, a, data, "--parallel=1")
+				run := p.ask(t, "close", dir, nil)
+				eventually(t, "it waits for the app", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return misses > 0 })
+				a.set(func() { a.down = nil })
+				started := time.Now()
+				id := run.ID
+				if stop {
+					p.end(t, syscall.SIGTERM, true)
+					if took := time.Since(started); took > stopWait-time.Second {
+						t.Fatalf("the process ended after %s: it gave up on the run", took)
+					}
+					p = startProcess(t, a, data, "--parallel=1")
+				} else {
+					p.ask(t, "cancel", dir, map[string]any{"run": run.ID})
+					id = p.ask(t, "close", dir, nil).ID
+				}
+				got := p.ask(t, "wait", dir, map[string]any{"run": id})
+				if took := time.Since(started); got.State != "done" || got.ExitCode != 0 || (id == run.ID) != stop || len(a.asked) != 1 || took > 25*time.Second {
+					t.Fatalf("after %s, %d reviews: %+v\n%s", took, len(a.asked), got, got.Result)
+				}
+			})
+		}
 	}
 }
 

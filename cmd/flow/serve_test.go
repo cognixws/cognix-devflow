@@ -20,7 +20,13 @@ import (
 func TestMain(m *testing.M) {
 	if os.Getenv("FLOW_TEST_AS_CLI") == "1" {
 		if d, err := time.ParseDuration(os.Getenv("FLOW_TEST_PATIENCE")); err == nil {
-			hostapi.Patience, hostapi.Pause = d, 10*time.Millisecond
+			hostapi.Patience, hostapi.Pause, reviewPause = d, 10*time.Millisecond, 20*time.Millisecond
+		}
+		if d, err := time.ParseDuration(os.Getenv("FLOW_TEST_PAUSE")); err == nil {
+			hostapi.Pause = d
+		}
+		if d, err := time.ParseDuration(os.Getenv("FLOW_TEST_REVIEW_LIMIT")); err == nil {
+			reviewLimit = d
 		}
 		os.Exit(runMain(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}

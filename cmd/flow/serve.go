@@ -479,7 +479,7 @@ func (s *server) execute(run *Run, done, turn chan struct{}, request startReq, c
 			return // cancelled, or its file still says running: the next start decides
 		}
 		now := time.Now().UTC()
-		finished.State, finished.EndedAt, finished.Position, finished.resume = "done", &now, 0, finished.unread()
+		finished.State, finished.EndedAt, finished.Position, finished.resume = "done", &now, 0, finished.unnamed()
 		s.finishRun(run, done, request.repository, finished)
 	}()
 	if ctx.Err() != nil {
@@ -530,8 +530,10 @@ func (s *server) runCommand(finished *Run, request startReq) {
 	args := append([]string{"--json"}, finished.Args...)
 	var stdout, stderr bytes.Buffer
 	var child func(args ...string) error // runs a check or close command
-	project, err := s.waitProject(finished.Workspace)
+	during := s.during(finished.ID)
+	project, err := s.waitProject(during, finished.Workspace)
 	if err != nil {
+		finished.cut = during.Err() != nil // cancelled or stopped while it waited for the app
 		finished.ExitCode, finished.Stderr = 1, err.Error()
 		return
 	}

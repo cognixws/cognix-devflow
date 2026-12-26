@@ -485,8 +485,12 @@ when it finds that another one took over its runs. A land command whose record c
 disk, is not started, and the Land says why.
 
 If COGNIX[WS] stops answering while the background process keeps running,
-a Check or a Close waits up to 20 minutes and goes on when it answers. That time
-does not count for the review. After 20 minutes it ends, saying so. A review it had asked for still counts: close again.
+a Check or a Close waits up to 20 minutes and goes on when it answers. A Land
+waits the same way before it starts. After 20 minutes the run ends, saying so.
+Cancel ends the wait at once. A review has 21 minutes, plus the time in which
+COGNIX[WS] did not answer at all, 20 minutes at most. A review that a Close had
+asked for still counts when the Close ends without its verdict: close again, and
+it is read.
 
 ## Install
 

@@ -84,7 +84,7 @@ func (c *Client) RequestCheck(provider, agent, revision string, strict bool) (Ch
 		request["blockP3"] = true
 	}
 	body, _ := json.Marshal(request)
-	return c.check(context.Background(), http.MethodPost, url.PathEscape(provider)+"/runs", body, http.StatusCreated)
+	return c.check(c.context(), http.MethodPost, url.PathEscape(provider)+"/runs", body, http.StatusCreated)
 }
 
 func (c *Client) ReadCheck(ctx context.Context, provider, id string) (CheckRun, error) {
@@ -92,13 +92,15 @@ func (c *Client) ReadCheck(ctx context.Context, provider, id string) (CheckRun, 
 }
 
 func (c *Client) check(ctx context.Context, method, path string, body []byte, status int) (CheckRun, error) {
-	again := away
+	again, during := away, ctx
 	if method != http.MethodGet {
-		again = unsent
+		// The wait for the app ends with ctx. A request that left does not: the
+		// app may have begun the review, and only its answer names it.
+		again, during = unsent, context.WithoutCancel(ctx)
 	}
 	var run CheckRun
 	err := c.patiently(ctx, again, func() (err error) {
-		run, err = c.checkOnce(ctx, method, path, body, status)
+		run, err = c.checkOnce(during, method, path, body, status)
 		return err
 	})
 	return run, err

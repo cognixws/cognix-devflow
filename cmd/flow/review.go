@@ -45,7 +45,7 @@ func (s *server) checkReview(run *Run, req startReq, project hostapi.Project, re
 	}
 	if err == nil && (policy == nil || policy.Review.Provider == "") && run.ExitCode == 0 {
 		// The workspace can opt into review while an ordinary close is running.
-		current, readErr := s.waitProject(run.Workspace)
+		current, readErr := s.waitProject(s.during(run.ID), run.Workspace)
 		if readErr == nil && sameProject(project, current) {
 			return
 		}
@@ -94,15 +94,18 @@ func (s *server) checkReview(run *Run, req startReq, project hostapi.Project, re
 // time between two looks at it. They are variables for the tests.
 var reviewLimit, reviewPause = 21 * time.Minute, 2 * time.Second
 
+var errReviewDeadline = errors.New("The review deadline passed without a verdict.")
+
 func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, policy *contract.Contract, out *closeOut, rest func(*closeOut) error) error {
-	host := hostapi.FromEnv().Patient()
+	during := s.during(run.ID)
+	host := hostapi.FromEnv().Patient(during)
 	if host == nil || run.Workspace == "" || !req.person && (req.RequestID == "" || req.Agent == "") {
 		return errors.New("Use the Close tool or the Dev flow page in COGNIX[WS] to request review.")
 	}
 	provider := policy.Review.Provider
 	// Re-read both sides before charging and before accepting a verdict.
 	verify := func() (string, error) {
-		current, err := s.waitProject(run.Workspace)
+		current, err := s.waitProject(during, run.Workspace)
 		if err != nil || !current.Trusted || !sameProject(current, project) {
 			return "", because(err, "The trusted project changed. Check Settings › Scripts.")
 		}
@@ -139,7 +142,7 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 		last, unread := s.lastReview(run, out.Head)
 		if last != nil && *last == (askedReview{ID: last.ID, Provider: provider, Builder: builder, Base: out.Base, Head: out.Head, BlockP3: bool(policy.Review.BlockOn)}) {
 			start.ID = last.ID
-			record, err := host.ReadCheck(context.Background(), provider, last.ID)
+			record, err := host.ReadCheck(during, provider, last.ID)
 			if errors.Is(err, hostapi.ErrAway) {
 				return err
 			}
@@ -147,7 +150,9 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 				return fmt.Errorf("Could not read review %s of this commit, so no new one was asked for. Close again. If it stays so, a new commit gets a new review.", last.ID)
 			}
 			// A running one is this commit's too: the app would refuse another.
-			if record.State == "running" || record.State == "done" && (record.Verdict == "PASS" || unread) {
+			// One that ended with a verdict no close reported is read now. With
+			// the attempts used up, asking again is how the owner's yes is found.
+			if record.State == "running" || record.State == "done" && (record.Verdict == "PASS" || unread && record.Verdict != "" && !record.AttemptsUsed) {
 				before = last
 			}
 		}
@@ -175,12 +180,16 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 	out.Review.ID, out.Review.Builder = start.ID, builder
 	out.Review.BlockP3 = bool(policy.Review.BlockOn)
 	// Always read the record, even when the start response included a verdict.
-	ctx, deadline := s.during(run.ID), time.Now().Add(reviewLimit)
+	// The time the app did not answer is not the review's, up to one full wait in
+	// all: whatever happens, the close gives its place back after both.
+	ctx, cancel := context.WithTimeout(during, reviewLimit+hostapi.Patience)
+	defer cancel()
+	began, lost := time.Now(), host.Waited()
 	for {
-		asked := time.Now()
 		record, err := host.ReadCheck(ctx, provider, start.ID)
-		// The time the app does not answer is not the review's.
-		deadline = deadline.Add(time.Since(asked))
+		if ctx.Err() != nil {
+			return errReviewDeadline
+		}
 		if err != nil || !matches(record) {
 			return because(err, "Could not verify the assigned review for this commit.")
 		}
@@ -224,18 +233,19 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 		}
 		select {
 		case <-ctx.Done():
+			return errReviewDeadline
 		case <-time.After(reviewPause):
-			if time.Now().Before(deadline) {
-				continue
-			}
 		}
-		return errors.New("The review deadline passed without a verdict.")
+		if time.Since(began)-(host.Waited()-lost) >= reviewLimit {
+			return errReviewDeadline
+		}
 	}
 }
 
 // lastReview is the newest review that an earlier close of this branch asked
 // for at this commit, whoever asked and whatever it said: an older PASS never
-// answers for a newer FIX.
+// answers for a newer FIX. unread says that no result reported its verdict, so
+// it has to be read before anybody asks for another review.
 func (s *server) lastReview(run *Run, head string) (last *askedReview, unread bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -245,17 +255,17 @@ func (s *server) lastReview(run *Run, head string) (last *askedReview, unread bo
 			continue
 		}
 		if a := r.reviewed(); a != nil && a.Head == head && checkID.MatchString(a.ID) {
-			last, at, unread = a, r.StartedAt, r.State != "done" || r.resume != nil
+			last, at, unread = a, r.StartedAt, !r.reported()
 		}
 	}
 	return last, unread
 }
 
-// unread is what a close that ends keeps of a restart: the review it had asked
-// for, when it ended before reading it again. The app can have been away, or
-// the project's settings changed. Its result does not name that review, so
-// without this the next close of the commit would ask for another one.
-func (r *Run) unread() *resume {
+// unnamed is what a close that ends keeps of a restart: the review it had asked
+// for, when its result does not name it. The app can have been away, or the
+// project's settings changed, before it came to that review again. Without this
+// the next close of the commit would ask for another one.
+func (r *Run) unnamed() *resume {
 	var out closeOut
 	if r.Kind != "close" || r.resume == nil || r.resume.Review == nil || json.Unmarshal(r.Result, &out) == nil && out.Review != nil && out.Review.ID != "" {
 		return nil
@@ -263,8 +273,16 @@ func (r *Run) unread() *resume {
 	return &resume{Review: r.resume.Review}
 }
 
+// reported says that a close ended with the verdict of its review. A result can
+// name a review it could not read to the end: the app went away meanwhile, or
+// the time for it was over.
+func (r *Run) reported() bool {
+	var out closeOut
+	return r.State == "done" && r.resume == nil && json.Unmarshal(r.Result, &out) == nil && out.Review != nil && out.Review.Verdict != ""
+}
+
 // reviewed is the review a close that ended asked for, or read again. One that
-// was cut for good, or ended without reading it, has no result that names it,
+// was cut for good, or ended before it came to it, has no result that names it,
 // but still knows it.
 func (r *Run) reviewed() *askedReview {
 	var out closeOut

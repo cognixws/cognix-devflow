@@ -37,7 +37,7 @@ func placesIn(values map[string]any) int {
 // goes at a time meanwhile, because the choice can be 1 and nothing stops a run
 // that started.
 func (s *server) askPlaces(host *hostapi.Client) {
-	host = host.Patient()
+	host = host.Patient(s.lifetime())
 	values, err := host.Settings()
 	for told := false; err != nil; values, err = host.Settings() {
 		if !told {

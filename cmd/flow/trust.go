@@ -53,9 +53,10 @@ func (s *server) workspaceProject(workspace string) (hostapi.Project, error) {
 	return s.projectFrom(hostapi.FromEnv(), workspace)
 }
 
-// waitProject is workspaceProject for a run, which can wait for the app.
-func (s *server) waitProject(workspace string) (hostapi.Project, error) {
-	return s.projectFrom(hostapi.FromEnv().Patient(), workspace)
+// waitProject is workspaceProject for a run, which can wait for the app until
+// ctx, the run's own, ends.
+func (s *server) waitProject(ctx context.Context, workspace string) (hostapi.Project, error) {
+	return s.projectFrom(hostapi.FromEnv().Patient(ctx), workspace)
 }
 
 func (s *server) projectFrom(host *hostapi.Client, workspace string) (hostapi.Project, error) {

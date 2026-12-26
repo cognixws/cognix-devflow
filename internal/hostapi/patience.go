@@ -27,22 +27,43 @@ var ErrAway = errors.New("COGNIX[WS] did not answer")
 // Patient returns a client for a run nobody is holding a request open for. It
 // waits while the app restarts or changes its address, and it still returns
 // every refusal at once. The page and the tools keep the plain client: they
-// owe their caller a quick answer.
-func (c *Client) Patient() *Client {
+// owe their caller a quick answer. The wait ends with ctx, the run's own: one
+// that is cancelled or stopped must not hold its place for an app that is away.
+// One goroutine uses it at a time.
+func (c *Client) Patient(ctx context.Context) *Client {
 	if c == nil {
 		return nil
 	}
 	p := *c
-	p.wait = Patience
+	p.wait, p.ctx, p.waited = Patience, ctx, 0
 	return &p
+}
+
+// Waited is the time this client's calls lost on an app that did not answer,
+// until it did. A slow answer is an answer: its own time is not in it.
+func (c *Client) Waited() time.Duration { return c.waited }
+
+func (c *Client) context() context.Context {
+	if c.ctx == nil {
+		return context.Background()
+	}
+	return c.ctx
 }
 
 func (c *Client) patiently(ctx context.Context, again func(error) bool, call func() error) error {
 	var first time.Time
+	began := time.Now()
 	for {
+		try := time.Now()
 		err := call()
 		if err == nil || c.wait == 0 || !again(err) {
+			if !first.IsZero() {
+				c.waited += try.Sub(began)
+			}
 			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		if first.IsZero() {
 			first = time.Now()
