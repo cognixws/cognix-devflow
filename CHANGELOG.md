@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.27.0
+
+- COGNIX[WS]'s status bar shows the checks, closes and lands that run or wait on this computer. Dev flow asks for one more permission for it, and needs the COGNIX[WS] that has this item.
+- A project with a line of its own for heavy work can show that line there instead: name the command that lists it, `"workLine": "node scripts/gate-line.mjs --json"`. Update Dev flow before you add the field, because earlier versions refuse it.
+- Words in `waitLine` are found also when they come late in a long line. At most twelve runs lend their place at once, so words that every line has cannot free all the places.
+- A check or close asked for while Dev flow restarts goes to the end of the list. It could pass one that already waited. A run moved with **Next** in those seconds keeps its new place.
+- After a cancelled close that was killed while it wrote generated files, or was cancelled before it went on after a restart, the next close no longer writes over what somebody changed since. It says that there are uncommitted files and ends.
+- Cancelling a second close of a branch no longer hides an earlier one that passed: the branch is still offered as ready to land.
+- The answer to Cancel or Next on a land says that the person can move or stop it only in a project with a land queue.
+- The question that asks you to trust the settings names the time limit also when the full gate, or a check, is new.
+- The `ui-review` skill lists all three verdict lines at its start: `prose-review` was missing.
+- Since 0.25.0, a close also reads the review of an earlier close of the same commit when that one ended while the review still ran, or was cut for good by restarts and the review said FIX. Before, it asked for a new one.
+
 ## 0.26.0
 
 - Choose how many checks and closes run at once, from 1 to 6, in Dev flow's settings (**Checks and closes at once**). It stays 2 until you change it. Choose more only if your projects line up their own heavy work.

@@ -9,7 +9,7 @@ The engine never calls `go`, `npm` or `pytest` on its own: your project says
 which commands are its checks and which paths make each one run. Everything
 else is the same for every repository.
 
-Status: **0.26.0** — the `flow` engine, the agent side (tools for the eight
+Status: **0.27.0** — the `flow` engine, the agent side (tools for the eight
 agent CLIs, craft skills, the background process), the independent review and the **Dev flow**
 workspace page (Board, Queue, Checks, Activity), with "Set up with an agent" for a
 repository that has no contract yet, and **git protection** per clone
@@ -210,7 +210,7 @@ summary’s size limit. Dedupe records survive a Dev flow restart.
 | API 30 or later and missing, different or repeated marker | 403 before workspace lookup or action |
 | Host identity request fails | 502 before the action |
 
-Dev flow 0.26.0 requires host API 40 or later. The **Check**, **Close**,
+Dev flow 0.27.0 requires host API 41 or later. The **Check**, **Close**,
 **Land** and **Wait** agent tools send a one-use caller proof to the
 background process. The daemon verifies it and returns the agent,
 workspace, checkout, tool and arguments. Wait returns `not found` for

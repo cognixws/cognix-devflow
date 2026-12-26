@@ -1,3 +1,0 @@
-- COGNIX[WS]'s status bar shows the checks, closes and lands that run or wait on this computer. Dev flow asks for one more permission for it, and needs the COGNIX[WS] that has this item.
-- A project with a line of its own for heavy work can show that line there instead: name the command that lists it, `"workLine": "node scripts/gate-line.mjs --json"`. Update Dev flow before you add the field, because earlier versions refuse it.
-- Words in `waitLine` are found also when they come late in a long line. At most twelve runs lend their place at once, so words that every line has cannot free all the places.
