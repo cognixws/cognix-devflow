@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -33,6 +34,8 @@ const (
 	workFind   = time.Minute      // between two looks at which projects name a line
 	workLimit  = 2 * time.Second  // for the project's command
 	workMost   = 50               // the app refuses more rows
+	workBytes  = 32 << 10         // and a longer request
+	workOutput = 1 << 20          // of the project's command
 )
 
 type workLine struct{ root, command, project string }
@@ -45,7 +48,7 @@ type work struct {
 	owned map[string]bool   // workspaces whose line shows their runs
 	found time.Time
 	told  map[string]string // what was already logged, by subject
-	sent  string
+	sent  string            // "" when it is not known what the app has
 	at    time.Time
 }
 
@@ -75,9 +78,9 @@ func (w *work) look(ctx context.Context, now time.Time) int {
 		w.find()
 		w.found = now
 	}
-	rows := w.ownRows()
+	rows := w.ownRows(now)
 	for _, line := range w.lines {
-		got, err := readWorkLine(ctx, line)
+		got, err := readWorkLine(ctx, line, now)
 		if ctx.Err() != nil {
 			return 0
 		}
@@ -93,6 +96,10 @@ func (w *work) look(ctx context.Context, now time.Time) int {
 	})
 	rows = rows[:min(len(rows), workMost)]
 	body, _ := json.Marshal(rows)
+	for len(body)+len(`{"rows":}`) > workBytes {
+		rows = rows[:len(rows)-1]
+		body, _ = json.Marshal(rows)
+	}
 	if string(body) == w.sent && (len(rows) == 0 || now.Sub(w.at) < workRepeat) {
 		return len(rows)
 	}
@@ -100,6 +107,14 @@ func (w *work) look(ctx context.Context, now time.Time) int {
 	w.tell("show the work in the status bar", err)
 	if err == nil {
 		w.sent, w.at = string(body), now
+		return len(rows)
+	}
+	// The app may have taken the list although its answer was lost, so the next
+	// look sends again. A list it refused leaves nothing old on the screen.
+	w.sent = ""
+	var refused hostapi.ErrStatus
+	if errors.As(err, &refused) && len(rows) > 0 {
+		_ = w.host.ShowWork(ctx, nil)
 	}
 	return len(rows)
 }
@@ -158,7 +173,7 @@ func (w *work) find() {
 }
 
 // ownRows are Dev flow's runs in the projects without a line of their own.
-func (w *work) ownRows() []hostapi.WorkRow {
+func (w *work) ownRows(now time.Time) []hostapi.WorkRow {
 	rows := []hostapi.WorkRow{}
 	lent := map[string]bool{} // it only waits in the project's own line: see lend
 	w.s.mu.Lock()
@@ -171,7 +186,7 @@ func (w *work) ownRows() []hostapi.WorkRow {
 			continue
 		}
 		row := hostapi.WorkRow{ID: workID("run", run.ID), Kind: run.Kind, State: "running", Name: plain(cmp.Or(run.Branch, filepath.Base(run.WorkDir)), 64),
-			Project: plain(w.named[run.Workspace], 64), Since: run.StartedAt.UTC().Format(time.RFC3339)}
+			Project: plain(w.named[run.Workspace], 64), Since: since(run.StartedAt, now)}
 		if run.Kind == "check" {
 			row.Kind, row.Label = "other", "checks"
 		}
@@ -190,7 +205,7 @@ func (w *work) ownRows() []hostapi.WorkRow {
 
 // readWorkLine runs the project's command in its main checkout. Any failure is
 // no rows: an old list would say that work runs which has ended.
-func readWorkLine(ctx context.Context, line workLine) ([]hostapi.WorkRow, error) {
+func readWorkLine(ctx context.Context, line workLine, now time.Time) ([]hostapi.WorkRow, error) {
 	ctx, cancel := context.WithTimeout(ctx, workLimit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", line.command)
@@ -198,7 +213,12 @@ func readWorkLine(ctx context.Context, line workLine) ([]hostapi.WorkRow, error)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	out := &capped{}
+	cmd.Stdout = out
+	err := cmd.Run()
+	if cmd.Process != nil { // what it left behind would be one more at each look
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, fmt.Errorf("workLine took more than %s", workLimit)
 	}
@@ -215,7 +235,7 @@ func readWorkLine(ctx context.Context, line workLine) ([]hostapi.WorkRow, error)
 		V                int
 		Running, Waiting []job
 	}
-	if err := json.Unmarshal(out, &list); err != nil || list.V != 1 {
+	if err := json.Unmarshal(out.buf.Bytes(), &list); err != nil || list.V != 1 {
 		return nil, errors.New(`workLine did not print {"v":1,"running":[...],"waiting":[...]}`)
 	}
 	rows, seen := []hostapi.WorkRow{}, map[string]bool{}
@@ -230,7 +250,7 @@ func readWorkLine(ctx context.Context, line workLine) ([]hostapi.WorkRow, error)
 				continue
 			}
 			seen[id] = true
-			row := hostapi.WorkRow{ID: id, Kind: "other", State: state, Name: plain(j.Tree, 64), Label: plain(j.Label, 80), Project: plain(line.project, 64), Since: j.Since.UTC().Format(time.RFC3339)}
+			row := hostapi.WorkRow{ID: id, Kind: "other", State: state, Name: plain(j.Tree, 64), Label: plain(j.Label, 80), Project: plain(line.project, 64), Since: since(j.Since, now)}
 			if j.Kind == "land" || j.Kind == "close" || j.Kind == "release" {
 				row.Kind = j.Kind
 			}
@@ -248,6 +268,25 @@ func readWorkLine(ctx context.Context, line workLine) ([]hostapi.WorkRow, error)
 		return nil, err
 	}
 	return rows, nil
+}
+
+// capped is the output of a command, up to workOutput.
+type capped struct{ buf bytes.Buffer } // not embedded: io.Copy would go round Write
+
+func (c *capped) Write(p []byte) (int, error) {
+	if c.buf.Len()+len(p) > workOutput {
+		return 0, fmt.Errorf("it printed more than %d bytes", workOutput)
+	}
+	return c.buf.Write(p)
+}
+
+// since is never ahead of now: the app refuses the whole list for that, and a
+// clock that was set back, or a local time that says it is UTC, is enough.
+func since(at, now time.Time) string {
+	if at.After(now) {
+		at = now
+	}
+	return at.UTC().Format(time.RFC3339)
 }
 
 // workID keeps the ids of two lines apart, and short.

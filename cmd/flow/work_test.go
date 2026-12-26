@@ -39,7 +39,7 @@ func TestReadWorkLine(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "line.json"), []byte(tc.out), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		rows, err := readWorkLine(context.Background(), workLine{root: dir, command: "cat line.json"})
+		rows, err := readWorkLine(context.Background(), workLine{root: dir, command: "cat line.json"}, time.Now())
 		got := []string{}
 		for _, r := range rows {
 			got = append(got, fmt.Sprintf("%s %s %s %s %s %d", r.State, r.Kind, r.Name, r.Label, r.Why, r.Place))
@@ -51,7 +51,7 @@ func TestReadWorkLine(t *testing.T) {
 	// A command that hangs is ended with what it started, in its limit.
 	dir := t.TempDir()
 	start := time.Now()
-	_, err := readWorkLine(context.Background(), workLine{root: dir, command: "(sleep 5; touch late) & sleep 60"})
+	_, err := readWorkLine(context.Background(), workLine{root: dir, command: "(sleep 5; touch late) & sleep 60"}, time.Now())
 	if err == nil || !strings.Contains(err.Error(), "more than 2s") || time.Since(start) > workLimit+3*time.Second {
 		t.Errorf("a hung command: %v after %s", err, time.Since(start))
 	}
@@ -59,8 +59,19 @@ func TestReadWorkLine(t *testing.T) {
 	if exists(filepath.Join(dir, "late")) {
 		t.Error("what the hung command started went on")
 	}
-	if _, err := readWorkLine(context.Background(), workLine{root: dir, command: "exit 3"}); err == nil {
+	if _, err := readWorkLine(context.Background(), workLine{root: dir, command: "exit 3"}, time.Now()); err == nil {
 		t.Error("a failed command is no answer")
+	}
+	if _, err := readWorkLine(context.Background(), workLine{root: dir, command: "yes | head -c 1100000"}, time.Now()); err == nil || !strings.Contains(err.Error(), "more than 1048576 bytes") {
+		t.Errorf("too much output: %v", err)
+	}
+	// What a good command leaves running ends with it.
+	if _, err := readWorkLine(context.Background(), workLine{root: dir, command: `(sleep 1; touch left) >/dev/null 2>&1 & echo '{"v":1}'`}, time.Now()); err != nil {
+		t.Error(err)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if exists(filepath.Join(dir, "left")) {
+		t.Error("what a good command left running went on")
 	}
 	if got := plain(strings.Repeat("é", 70), 64); len([]rune(got)) != 64 {
 		t.Errorf("a long name: %q", got)
@@ -79,7 +90,7 @@ func TestWorkLooks(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var puts [][]hostapi.WorkRow
-	trusted, refuse := true, false
+	trusted, refuse, lose := true, false, false
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -94,15 +105,26 @@ func TestWorkLooks(t *testing.T) {
 		case "workspaces/w3/project":
 			writeJSON(w, hostapi.Project{Found: true, Trusted: true, Section: json.RawMessage(`{"flow":1}`)})
 		case "heavy-work":
-			if r.Method != "PUT" || refuse {
-				w.WriteHeader(409)
-				return
-			}
 			var body struct{ Rows []hostapi.WorkRow }
 			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Rows == nil {
 				t.Error("the app got no list")
 			}
+			if r.Method != "PUT" || refuse && len(body.Rows) > 0 {
+				w.WriteHeader(400)
+				return
+			}
+			for _, row := range body.Rows {
+				if at, err := time.Parse(time.RFC3339, row.Since); err != nil || at.After(time.Now().Add(24*time.Hour)) {
+					w.WriteHeader(400)
+					return
+				}
+			}
 			puts = append(puts, body.Rows)
+			if lose {
+				conn, _, _ := w.(http.Hijacker).Hijack()
+				conn.Close()
+				return
+			}
 			w.WriteHeader(204)
 		default:
 			t.Errorf("unexpected call: %s", path)
@@ -164,9 +186,42 @@ func TestWorkLooks(t *testing.T) {
 	want("empty is not repeated", look(workRepeat), "nothing sent")
 	refuse = true
 	write(one)
-	want("the app refuses", look(workBusy), "nothing sent")
+	want("a list the app refuses leaves nothing", look(workBusy), "")
 	refuse = false
 	want("and is asked again", look(workBusy), "running close login @Harbor")
+
+	// Its answer is lost: what the app has is not known, so it is sent again.
+	lose = true
+	write(`{"v":1,"running":[],"waiting":[]}`)
+	want("an answer that is lost", look(workBusy), "")
+	lose = false
+	write(one)
+	want("then the list from before", look(workBusy), "running close login @Harbor")
+
+	// A clock that was set back, or a local time that says it is UTC.
+	write(strings.Replace(one, "2026-12-25", "2099-12-25", 1))
+	s.runs["r5"] = &Run{ID: "r5", Kind: "close", State: "running", Workspace: "w3", Branch: "ahead", StartedAt: now.AddDate(1, 0, 0)}
+	want("times ahead of now", look(workBusy), "running close ahead @Dock|running close login @Harbor")
+	mu.Lock()
+	for _, row := range puts[len(puts)-1] {
+		if row.Since != now.UTC().Format(time.RFC3339) {
+			t.Errorf("%s since %s", row.Name, row.Since)
+		}
+	}
+	mu.Unlock()
+	delete(s.runs, "r5")
+
+	wide := []string{}
+	for i := range 50 {
+		wide = append(wide, fmt.Sprintf(`{"id":"w%d","tree":%q,"label":%q,"since":"2026-12-25T10:00:00Z"}`, i, strings.Repeat("\U0001F600", 64), strings.Repeat("\U0001F600", 80)))
+	}
+	write(`{"v":1,"running":[` + strings.Join(wide, ",") + `],"waiting":[]}`)
+	look(workBusy)
+	mu.Lock()
+	if body, _ := json.Marshal(map[string]any{"rows": puts[len(puts)-1]}); len(body) > workBytes || len(body) < workBytes-1000 {
+		t.Errorf("wide rows: %d bytes", len(body))
+	}
+	mu.Unlock()
 
 	many := []string{}
 	for i := range 60 {

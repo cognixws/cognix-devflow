@@ -65,6 +65,12 @@ Add (or extend) `.picode.json` at the repository root:
   print a line while they wait: the words that line always has. They must
   print another line when the wait ends, or the heavy work runs without a
   place. Leave the field out otherwise.
+- `workLine` only if the project already has a command that lists its own
+  line for heavy work as JSON (`{"v":1,"running":[…],"waiting":[…]}`, each
+  row with `id`, `tree` and `since`): the person then sees that line in the
+  status bar. It runs every 12 seconds while there is work, so it must be
+  quick and change nothing. Leave the field out otherwise; Dev flow's own
+  runs are shown then. Never write one for the project.
 - `everything`: lock files, the build file, `.picode.json` itself.
 - Add `rules` only for what the project's own docs already demand.
 - Add `land` only when the project already lands with a command of its own,
