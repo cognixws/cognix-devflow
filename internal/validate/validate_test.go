@@ -103,24 +103,22 @@ func TestRules(t *testing.T) {
 	}
 }
 
-func TestNoteAndDebts(t *testing.T) {
+func TestNote(t *testing.T) {
 	sec := `{"flow":1,"modules":["handoff"],"noteMaxLines":3}`
-	f := newFixture(t, map[string]string{"docs/handoff/open/t.md": "# T\n\n- [ ] first debt to pay later\n- [ ] second debt stays\n"})
+	f := newFixture(t, map[string]string{"docs/handoff/open/t.md": "# T\n\n- [ ] an open item of before\n"})
 	f.commit(map[string]string{"src/a.go": "x"})
 	if got := codes(f.run(sec)); got != "owed:note" {
 		t.Fatalf("got %s", got)
 	}
+	// A list of open items is the project's own: deleting one is no finding.
 	f.commit(map[string]string{
 		"docs/handoff/2026-11-05-feat-x.md": "a\nb\nc\nd\n",
-		"docs/handoff/open/t.md":            "# T\n\n- [x] first debt to pay later — paid\n",
+		"docs/handoff/open/t.md":            "# T\n",
 	})
-	if got := codes(f.run(sec)); got != "fail:note-length,fail:debt-deleted" {
+	if got := codes(f.run(sec)); got != "fail:note-length" {
 		t.Fatalf("got %s", got)
 	}
-	f.commit(map[string]string{
-		"docs/handoff/2026-11-05-feat-x.md": "a\nb\n",
-		"docs/handoff/open/t.md":            "# T\n\n- [x] first debt to pay later — paid\n- [ ] second debt stays\n",
-	})
+	f.commit(map[string]string{"docs/handoff/2026-11-05-feat-x.md": "a\nb\n"})
 	if got := codes(f.run(sec)); got != "" {
 		t.Fatalf("got %s", got)
 	}

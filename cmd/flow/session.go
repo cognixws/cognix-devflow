@@ -219,11 +219,29 @@ func (s *session) checkFiles(changed []string) (string, error) {
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return "", err
 	}
+	dropOldLogs(filepath.Dir(parent), time.Now())
 	dir, err := os.MkdirTemp(parent, "run-")
 	if err != nil {
 		return "", err
 	}
 	return dir, os.WriteFile(filepath.Join(dir, "changed.txt"), []byte(strings.Join(changed, "\n")+"\n"), 0o600)
+}
+
+// logDays is how long the logs of a run are kept. No run lasts that long.
+const logDays = 14
+
+// dropOldLogs removes from logs/<branch>/ what checks and lands wrote there more
+// than logDays ago. Anything with another name is not this program's. A log that
+// cannot be removed is no reason to stop a check.
+func dropOldLogs(logs string, now time.Time) {
+	for _, pattern := range []string{"run-*", "land-*.log"} {
+		found, _ := filepath.Glob(filepath.Join(logs, "*", pattern))
+		for _, p := range found {
+			if info, err := os.Lstat(p); err == nil && now.Sub(info.ModTime()) > logDays*24*time.Hour {
+				_ = os.RemoveAll(p)
+			}
+		}
+	}
 }
 
 // expand fills {affected} with the output of the check's affected command,

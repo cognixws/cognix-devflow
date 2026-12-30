@@ -382,7 +382,7 @@ func finishClose(w io.Writer, out closeOut, asJSON bool, code int) error {
 				}
 			}
 			if len(out.Findings) == 0 {
-				fmt.Fprintln(w, "✓ process      notes, debts, rules, records and generated files")
+				fmt.Fprintln(w, "✓ process      notes, rules, records and generated files")
 			}
 			printFindings(w, out.Findings)
 			fmt.Fprintf(w, "\nSummary: %d commit(s) · %d file(s) · checks: %s", len(out.Commits), len(out.ChangedFiles), describeSelection(out.Selection))

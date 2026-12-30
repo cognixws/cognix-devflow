@@ -26,7 +26,7 @@ project's command; without one, observe `longtask` and `event` entries with a
 `PerformanceObserver` (`durationThreshold: 16`), count added and removed
 nodes with a `MutationObserver`, then do the interaction with real input. Not a web interface, or no such
 browser: use the platform's own profiler and say which. No measure at all is
-`render-perf: UNVERIFIED (<why>)` and a debt, never a PASS.
+`render-perf: UNVERIFIED (<why>)`, said in your report, never a PASS.
 
 - **Realistic data.** An empty list proves nothing: seed hundreds of rows, or
   copy real ones read-only.
@@ -49,7 +49,7 @@ perf-card (<view> · <interaction>, median of 3, main → branch):
 4. Median script time (a profiled run) within 20% of main's? yes/no (ms; top names)
 ```
 
-A **no** on 1 or 2 is a FAIL: fix it, or record the debt with the numbers.
+A **no** on 1 or 2 is a FAIL: fix it, or report it with the numbers and do not call the change done.
 A **no** on 3 or 4 needs its reason in the card, else it is a FIX.
 
 ```

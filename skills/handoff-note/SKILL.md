@@ -1,6 +1,6 @@
 ---
 name: handoff-note
-description: Write the session's handoff note from the Dev flow close summary — at most 25 lines, facts only — and put durable items in a topic file, where a debt is paid by marking it, never deleted.
+description: Write the session's handoff note from the Dev flow close summary — at most 25 lines, facts only. What stays open goes in your report to whoever gave you the task.
 ---
 
 # Handoff note
@@ -21,18 +21,14 @@ your CLI has subagents, in a subagent — never at the peak of a long session.
 
 ## Next up
 - <one bullet each, only what the next person needs this week>
-
-## Debts
-- <one bullet each>
 ```
 
 At most 25 lines (the close refuses more). Shipped work is the git log; the
 note says what someone needs to continue.
 
-## Topics: durable items
+## What stays open
 
-A thing that outlives this week goes to `docs/handoff/open/<topic>.md`, under
-`## Next` or `## Debts`. Use the Dev flow **debt** tool to add one. A debt is
-paid by marking it — `- [ ]` becomes `- [x] … — paid <date>` (the debt tool
-does it) — **never by deleting the line**, and never delete another
-session's line: the close refuses a deleted open item.
+A defect you leave, or something you could not verify, goes in your report to
+whoever gave you the task, with its proof: they decide what becomes a task. The
+note is for the next person who opens the code, not a list of what is owed. A
+fact that outlives this week goes in the project's documentation.

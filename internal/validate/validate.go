@@ -1,7 +1,6 @@
 // Package validate holds the process checks that need no stack: whitespace
-// and conflict markers, the project's rules, the handoff note, debts
-// deleted instead of paid, direct changelog edits, decision records and
-// generated files. Each finding says what to do instead.
+// and conflict markers, the project's rules, the handoff note,
+// direct changelog edits, decision records and generated files. Each finding says what to do instead.
 package validate
 
 import (
@@ -15,7 +14,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/cognixws/cognix-devflow/internal/childenv"
@@ -68,11 +66,6 @@ func Run(ctx context.Context, in Input, withGenerated bool) ([]Finding, error) {
 	c := in.Contract
 	if c.HasModule("handoff") {
 		out = append(out, note(in, changed)...)
-		d, err := debts(in)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, d...)
 	}
 	if c.HasModule("changelog") {
 		out = append(out, changelog(c, changed)...)
@@ -194,62 +187,9 @@ func note(in Input, changed []string) []Finding {
 	}
 	n := len(strings.Split(strings.TrimRight(string(b), "\n"), "\n"))
 	if n > c.NoteMaxLines {
-		return []Finding{{Level: Fail, Code: "note-length", Message: fmt.Sprintf("%s has %d lines; the limit is %d", found, n, c.NoteMaxLines), Fix: "move durable items to " + c.Docs.Topics + "/<topic>.md"}}
+		return []Finding{{Level: Fail, Code: "note-length", Message: fmt.Sprintf("%s has %d lines; the limit is %d", found, n, c.NoteMaxLines), Fix: "keep what the next person needs; a durable fact goes in the project's documentation"}}
 	}
 	return nil
-}
-
-var openItem = regexp.MustCompile(`^\s*- \[ \] (.+)$`)
-var anyItem = regexp.MustCompile(`^\s*- \[[ xX]\] (.+)$`)
-
-func debts(in Input) ([]Finding, error) {
-	topics := strings.TrimSuffix(in.Contract.Docs.Topics, "/")
-	added, removed, err := in.Repo.DiffLines(in.Base, in.Head, topics)
-	if err != nil {
-		return nil, err
-	}
-	var out []Finding
-	files := make([]string, 0, len(removed))
-	for f := range removed {
-		files = append(files, f)
-	}
-	sort.Strings(files)
-	for _, f := range files {
-		var kept []string
-		for _, l := range added[f] {
-			if m := anyItem.FindStringSubmatch(l); m != nil {
-				kept = append(kept, strings.TrimSpace(m[1]))
-			}
-		}
-		for _, l := range removed[f] {
-			m := openItem.FindStringSubmatch(l)
-			if m == nil {
-				continue
-			}
-			k := key(m[1])
-			ok := false
-			for _, a := range kept {
-				if strings.HasPrefix(a, k) {
-					ok = true
-					break
-				}
-			}
-			if !ok {
-				out = append(out, Finding{Level: Fail, Code: "debt-deleted", Message: fmt.Sprintf("%s: an open item was deleted: %q", f, trim(m[1], 70)), Fix: "mark it paid (- [x]) instead of deleting it"})
-			}
-		}
-	}
-	return out, nil
-}
-
-// key is an item's first 40 characters: a kept item that starts with it
-// matches, so a paid item that gained " — paid in …" still counts.
-func key(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) > 40 {
-		s = s[:40]
-	}
-	return s
 }
 
 func trim(s string, n int) string {

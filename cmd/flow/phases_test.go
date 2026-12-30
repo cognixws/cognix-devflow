@@ -70,7 +70,7 @@ func TestChecksAfterTheReview(t *testing.T) {
 		run = p.ask(t, "wait", dir, map[string]any{"run": run.ID})
 		var got closeOut
 		json.Unmarshal(run.Result, &got)
-		if run.ExitCode != 0 || !got.OK || got.Next != "ready to land" || len(got.Waiting) != 0 || !slices.Equal(names(got.Checks), []string{"quick", "late", "slow"}) {
+		if run.ExitCode != 0 || !got.OK || !strings.HasPrefix(got.Next, "ready to land. Review review_") || !strings.Contains(got.Next, "a message to the builder") || len(got.Waiting) != 0 || !slices.Equal(names(got.Checks), []string{"quick", "late", "slow"}) {
 			t.Fatalf("%+v %s", run, run.Result)
 		}
 		ran(t, out, "quick", "late", "slow")

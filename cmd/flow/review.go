@@ -26,6 +26,15 @@ type closeReview struct {
 	Verdict  string `json:"verdict,omitempty"`
 }
 
+// readIt says where the findings of a PASS are. The app gives this extension the
+// verdict alone, and sends the review's text to the builder.
+func (r *closeReview) readIt() string {
+	if r.Verdict != "PASS" {
+		return ""
+	}
+	return ". Review " + r.ID + " passed. Its text, with any finding that does not block, is a message to the builder: read it, and name those findings in your report"
+}
+
 func (r *closeReview) passed() bool { return r.Verdict == "PASS" || r.Verdict == "owner waiver" }
 
 var checkID = regexp.MustCompile(`^review_[A-Za-z0-9]+$`)
@@ -82,10 +91,10 @@ func (s *server) checkReview(run *Run, req startReq, project hostapi.Project, re
 		out.Next = "The review stays valid for this commit. If the change is not at fault, close again: only what failed runs. A fix is a new commit and gets a new review."
 	case countLevel(out.Findings, validate.Owed) > 0:
 		run.ExitCode = 0
-		out.Next = "write what is owed (below), commit, then land"
+		out.Next = "write what is owed (below), commit, then land" + out.Review.readIt()
 	default:
 		run.ExitCode = 0
-		out.Next = "ready to land"
+		out.Next = "ready to land" + out.Review.readIt()
 	}
 	run.Result, _ = json.Marshal(out)
 }

@@ -230,7 +230,7 @@ exceptions file):
 ```
 
 - Run it once on a clean checkout. If it already finds scans, record them
-  as exceptions with their reason, or as a debt (Dev flow **debt** tool);
+  as exceptions with their reason, or name them in your report;
   do not leave a check that fails on day one.
 - It needs a database only when the engine does (Postgres, MySQL): reuse
   what the project's tests already start; do not add a container the

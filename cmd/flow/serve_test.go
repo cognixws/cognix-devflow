@@ -148,10 +148,10 @@ func TestToolsThroughTheProcess(t *testing.T) {
 	if st.IsError || st.StructuredContent["branch"] != "feat/tools" || !strings.Contains(st.Content[0].Text, "Next:") {
 		t.Fatalf("status: %+v", st)
 	}
-	d := toolCall(t, data, dir, "debt", map[string]any{"topic": "cart", "text": "Refunds keep the payment id"})
-	if d.IsError || !strings.Contains(d.Content[0].Text, "docs/handoff/open/cart.md") {
-		t.Fatalf("debt: %+v", d)
+	if d := toolCall(t, data, dir, "debt", map[string]any{"topic": "cart", "text": "Refunds keep the payment id"}); !d.IsError {
+		t.Fatalf("the debt tool is gone: %+v", d)
 	}
+	write(t, dir, map[string]string{"notes.txt": "not committed"})
 	g := toolCall(t, data, dir, "guide", map[string]any{"topic": "handoff-note"})
 	if g.IsError || !strings.Contains(g.Content[0].Text, "# Handoff note") {
 		t.Fatalf("guide: %+v", g)
@@ -163,7 +163,7 @@ func TestToolsThroughTheProcess(t *testing.T) {
 	}
 	l = toolCall(t, data, dir, "wait", map[string]any{"run": id})
 	if !l.IsError || !strings.Contains(l.Content[0].Text, "uncommitted") {
-		t.Fatalf("land with the debt file uncommitted: %+v", l)
+		t.Fatalf("land with a file uncommitted: %+v", l)
 	}
 	awaitLand(t, receipt)
 }

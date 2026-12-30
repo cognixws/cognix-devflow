@@ -26,36 +26,6 @@ import (
 	"github.com/cognixws/cognix-devflow/skills"
 )
 
-func cmdDebt(args []string, w io.Writer) error {
-	fs := flag.NewFlagSet("debt", flag.ContinueOnError)
-	topic := fs.String("topic", "", "the topic file's name (lower-case, dashes)")
-	pay := fs.Bool("pay", false, "mark the open item that starts with the text as paid")
-	note := fs.String("note", "", "with --pay: how it was paid")
-	asJSON := fs.Bool("json", false, "machine output")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	text := strings.Join(fs.Args(), " ")
-	s, err := openSession(false)
-	if err != nil {
-		return err
-	}
-	var rel string
-	if *pay {
-		rel, err = docsops.PayDebt(s.repo.Root, s.c, *topic, text, *note)
-	} else {
-		rel, err = docsops.AddDebt(s.repo.Root, s.c, *topic, text)
-	}
-	if err != nil {
-		return err
-	}
-	verb := "added to"
-	if *pay {
-		verb = "marked paid in"
-	}
-	return emit(w, *asJSON, map[string]any{"file": rel, "paid": *pay}, fmt.Sprintf("Debt %s %s. Commit it with your change.", verb, rel))
-}
-
 func cmdADR(args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("adr", flag.ContinueOnError)
 	title := fs.String("title", "", "the record's title")

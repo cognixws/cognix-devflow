@@ -49,7 +49,7 @@ what that step started.
 
 Walk the running app on a test instance, with the project's script or a
 browser you drive; code is not a walk. No way to run it: `nav-review: UNVERIFIED
-(<why>)` and a debt, never a PASS.
+(<why>)`, said in your report, never a PASS.
 
 ```
 nav-card:
@@ -64,7 +64,7 @@ nav-card:
 ```
 
 Answer n/a, with the reason, for what the change does not have. Any **no**
-is a FAIL: fix it, or record the debt and do not call the change done.
+is a FAIL: fix it, or report it and do not call the change done.
 
 ```
 nav-review: PASS (card 8/8; walked inbox → item → Back, link + reload, sheet + Back)

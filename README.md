@@ -2,14 +2,14 @@
 
 The development flow of [COGNIX[WS]](https://cognix.ws) — one worktree per
 agent, scoped checks while you work, a close that says what is still owed,
-handoff notes, debts that are paid instead of deleted, decision records —
+handoff notes, decision records —
 bound to **any stack** by a short contract in your project's `.picode.json`.
 
 The engine never calls `go`, `npm` or `pytest` on its own: your project says
 which commands are its checks and which paths make each one run. Everything
 else is the same for every repository.
 
-Status: **0.27.1** — the `flow` engine, the agent side (tools for the eight
+Status: **0.28.0** — the `flow` engine, the agent side (tools for the eight
 agent CLIs, craft skills, the background process), the independent review and the **Dev flow**
 workspace page (Board, Queue, Checks, Activity), with "Set up with an agent" for a
 repository that has no contract yet, and **git protection** per clone
@@ -31,7 +31,6 @@ each answer ends with the next step:
 | `wait` | Keep waiting for your own run in this workspace. While it runs, the answer has the check it is at and the last line of that check's log |
 | `cancel` | End a check or close, yours or of an agent you created. See [The order of checks and closes](#the-order-of-checks-and-closes) |
 | `next` | Move a waiting check or close, yours or of an agent you created, up in the list |
-| `debt` | Add a debt to a topic file, or mark one paid |
 | `adr` | Seed a decision record with the next free number |
 | `guide` | A craft guide's text, for CLIs that load no skills at launch |
 | `agents` | The Dev flow block in `AGENTS.md`: missing, older, current or edited by hand; `write` puts the current one in place, never over a person's edit without `force` |
@@ -210,7 +209,7 @@ summary’s size limit. Dedupe records survive a Dev flow restart.
 | API 30 or later and missing, different or repeated marker | 403 before workspace lookup or action |
 | Host identity request fails | 502 before the action |
 
-Dev flow 0.27.1 requires host API 41 or later. The **Check**, **Close**,
+Dev flow 0.28.0 requires host API 41 or later. The **Check**, **Close**,
 **Land** and **Wait** agent tools send a one-use caller proof to the
 background process. The daemon verifies it and returns the agent,
 workspace, checkout, tool and arguments. Wait returns `not found` for
@@ -577,7 +576,6 @@ flow check    [--full] [--only n] [--fresh]  run the checks this change needs
 flow close    [--strict] [--json]            checks, process rules, summary; --strict fails on owed documents
 flow validate [--json]                       process rules only
 flow scope    [--contract f] [--batch]       the checks a list of paths (stdin) selects
-flow debt     --topic t [--pay] <text>       add or pay a debt
 flow adr      [--title t] <name>             seed a decision record
 flow guide    [topic]                        a craft guide
 flow agents   [--write [--force]] [--json]   the Dev flow block in AGENTS.md
@@ -594,7 +592,7 @@ flow land                                    the project's own land command
 
 Process rules (no stack involved): whitespace errors and conflict markers;
 the project's rules; the handoff note `docs/handoff/<date>-<branch>.md` and
-its length; an open debt (`- [ ]`) deleted instead of marked paid; a direct
+its length; a direct
 edit of `CHANGELOG.md`; a new decision record without its Boundary line, its
 index row or with a duplicate number; generated files left stale.
 

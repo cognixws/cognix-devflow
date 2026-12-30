@@ -87,13 +87,6 @@ func cmdToolsExec(stdin io.Reader, stdout io.Writer) error {
 		return writeTool(stdout, submitRun(req.Context.DataDir, startReq{Kind: req.Tool, proof: req.CallerProof}))
 	case "cancel", "next":
 		return writeTool(stdout, changeRun(req.Context.DataDir, startReq{Kind: req.Tool, proof: req.CallerProof}))
-	case "debt":
-		args := []string{"--topic=" + str("topic")}
-		if boolean("pay") {
-			args = append(args, "--pay", "--note="+str("note"))
-		}
-		args = append(args, str("text"))
-		return writeTool(stdout, local(func(w io.Writer) error { return cmdDebt(args, w) }, nil))
 	case "adr":
 		args := []string{}
 		if t := str("title"); t != "" {

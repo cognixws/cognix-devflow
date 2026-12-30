@@ -107,7 +107,7 @@ A shape is refused when it decorates; the same shape carrying a fact is fine.
    own page audit. With neither, measure the contrast of the text you
    changed and write `audit: none`. A finding on what you changed is a
    FAIL, unless the markup carries `data-audit-ok="<rule>: <reason>"`; one
-   elsewhere is a debt. Put the count, and any waiver you added, in the
+   elsewhere goes in your report. Put the count, and any waiver you added, in the
    verdict line. The audit can add a FAIL, never erase one the image
    shows.
 7. **Answer the cards** from the images:
@@ -132,12 +132,12 @@ prose-card (each string you added or edited, and each empty, blocked, error, no-
 ```
 
    Visual: a **no** on 1–3 or a **yes** on 4, 6 or 7 is a FAIL. Prose: a
-   **no** on 1, 3, 5 or 6 is a FAIL; rewrite it now. It is a debt only when
+   **no** on 1, 3, 5 or 6 is a FAIL; rewrite it now. Report it instead only when
    the product does not know the fact to write.
 8. **Fix or FAIL.** Seeing a defect and calling the change done is the one
-   thing this review exists to stop. A defect outside your change is a debt.
+   thing this review exists to stop. A defect outside your change goes in your report.
    If you cannot capture, write `visual-review: FAIL (UNVERIFIED: <why>)`
-   and record the debt.
+   and say so in your report.
 
 ```
 uiux-review: PASS (empty state: title + sentence + Add; one row height; tokens only)

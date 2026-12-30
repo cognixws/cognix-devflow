@@ -2,10 +2,10 @@
   "id": "devflow",
   "formerly": ["picode-devflow"],
   "name": "Dev flow",
-  "version": "0.27.1",
+  "version": "0.28.0",
   "apiVersion": 41,
   "publisher": "COGNIX[WS]",
-  "description": "The development flow for any stack: one worktree per agent, the checks each change needs, an independent review, a close that lists what is still owed, handoff notes, debts and decision records. Your project binds it to its own commands in .picode.json.",
+  "description": "The development flow for any stack: one worktree per agent, the checks each change needs, an independent review, a close that lists what is still owed, handoff notes and decision records. Your project binds it to its own commands in .picode.json.",
   "icon": "icons/devflow.svg",
   "process": {
     "command": "/bin/sh",
@@ -27,7 +27,7 @@
       {
         "id": "flow",
         "label": "Dev flow",
-        "description": "Where your change stands, the checks it needs, closing it, landing it, debts and decision records.",
+        "description": "Where your change stands, the checks it needs, closing it, landing it, and decision records.",
         "tools": [
           {
             "id": "status",
@@ -145,40 +145,6 @@
               },
               "required": [
                 "run"
-              ],
-              "additionalProperties": false
-            }
-          },
-          {
-            "id": "debt",
-            "description": "Record a debt in docs/handoff/open/<topic>.md, or mark one paid with pay=true (never delete a debt line). The file is written for you to commit.",
-            "inputSchema": {
-              "type": "object",
-              "properties": {
-                "topic": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 64,
-                  "description": "Topic file name: lower-case letters, digits, dashes."
-                },
-                "text": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 500,
-                  "description": "The debt, one sentence; with pay=true, the start of the open item."
-                },
-                "pay": {
-                  "type": "boolean"
-                },
-                "note": {
-                  "type": "string",
-                  "maxLength": 200,
-                  "description": "With pay=true: how it was paid."
-                }
-              },
-              "required": [
-                "topic",
-                "text"
               ],
               "additionalProperties": false
             }

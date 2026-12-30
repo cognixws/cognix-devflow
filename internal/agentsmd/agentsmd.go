@@ -25,7 +25,7 @@ import (
 const File = "AGENTS.md"
 
 // Version is the block this Dev flow writes.
-const Version = 3
+const Version = 4
 
 // Body is the current block's text, between the markers.
 const Body = `## How work flows here (Dev flow)
@@ -36,7 +36,7 @@ const Body = `## How work flows here (Dev flow)
 - At the end, call close and do what it lists as owed; then land. Status and Land show reviewed branches that the queue can batch with branches=[...].
 - Stage explicit paths, never ` + "`git add -A`" + `; never merge by hand.
 - A change that crosses a boundary (protocol, persistence, security model, process) gets a decision record (adr tool).
-- Debts go to docs/handoff/open/<topic>.md with the debt tool; pay them by marking, never by deleting.
+- What you leave open or could not verify goes in your report to whoever gave you the task, with its proof.
 `
 
 // bodyV1 is the block dev-flow-setup wrote before the marker carried a hash;

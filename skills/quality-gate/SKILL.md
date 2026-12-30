@@ -28,7 +28,7 @@ ID and check each member with Wait.
 2. **New code without tests?** Write them before finishing.
 3. **Conditions that change the outcome** (delete, restore, auth, cascade,
    mode, permissions)? A decision table exists and every row is tested or
-   recorded as a debt (`decision-table` skill).
+   named in your report as untested (`decision-table` skill).
 4. **New dependency?** Say why in the commit message; no reason, no dependency.
 5. **Effect named for every automated step.** "The command exited 0" is a
    return, not a verdict: name how the effect was verified (the field holds

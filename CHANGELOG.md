@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.28.0
+
+- Debts are gone: the `debt` tool, `flow debt`, and the rule that refused a deleted open item. What an agent leaves open, or could not verify, goes in its report to whoever gave it the task. The files under `docs/handoff/open` stay as they are, and are the project's own to keep or delete.
+- When the review passes, Close says where its text is: a message to the builder, with any finding that does not block. It asks the builder to name those findings in the report.
+- The Dev flow block in `AGENTS.md` is version 4, without the line about debts. Status shows an older one, and `agents` with `write` replaces it.
+- The logs of checks and lands older than 14 days are removed when a check starts. They were kept for ever.
+- The skills say the same: an untested row, an unmeasured screen or a defect outside the change goes in the report.
+
 ## 0.27.1
 
 - A close that ended before it could read what its review said keeps that review: the next close of the same commit reads it, PASS or FIX. Before, it asked for a second one, which could pass and hide a FIX that nobody had seen. It happened after a restart, when COGNIX[WS] stopped answering, and when the time for the review was over.

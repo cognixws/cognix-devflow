@@ -62,10 +62,24 @@ func TestInspectAndApply(t *testing.T) {
 }
 
 func TestMarkerCarriesTheBodyHash(t *testing.T) {
-	if !strings.HasPrefix(Block(), "<!-- picode-devflow:begin v3 sha256="+Hash(Body)+" -->\n") {
+	if !strings.HasPrefix(Block(), "<!-- picode-devflow:begin v4 sha256="+Hash(Body)+" -->\n") {
 		t.Fatal(Block())
 	}
 	if Hash(Body) == Hash(bodyV1) {
-		t.Fatal("v3 must differ from v1")
+		t.Fatal("v4 must differ from v1")
+	}
+}
+
+// The block of version 3, as it was written: its hash says nobody edited it, so
+// status calls it older, and write may replace it.
+func TestTheBlockWithTheDebtToolIsOlder(t *testing.T) {
+	body := strings.Replace(Body, "- What you leave open or could not verify goes in your report to whoever gave you the task, with its proof.\n",
+		"- Debts go to docs/handoff/open/<topic>.md with the debt tool; pay them by marking, never by deleting.\n", 1)
+	if body == Body {
+		t.Fatal("the line about open work is not in the block")
+	}
+	v3 := "<!-- picode-devflow:begin v3 sha256=" + Hash(body) + " -->\n" + body + endMarker + "\n"
+	if st := Inspect("# Agents\n\n" + v3); st.State != Older || st.Version != 3 {
+		t.Fatalf("%+v", st)
 	}
 }

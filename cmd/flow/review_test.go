@@ -316,6 +316,9 @@ func TestReviewClose(t *testing.T) {
 				}
 			}
 			success := kind == "noRubric" || kind == "pass" || kind == "page" || kind == "waiver" || kind == "strict"
+			if kind == "waiver" && strings.Contains(string(run.Result), "message to the builder") {
+				t.Fatalf("a waiver has no review text to read: %s", run.Result)
+			}
 			if kind == "waiver" && !strings.Contains(string(run.Result), "owner waiver") {
 				t.Fatal(string(run.Result))
 			}

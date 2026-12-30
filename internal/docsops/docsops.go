@@ -1,10 +1,9 @@
-// Package docsops writes the flow's records: a debt added to or paid in a
-// topic file, and a new decision record with the next free number. It
-// writes files only; committing them stays with whoever made the change.
+// Package docsops writes the flow's records: a new decision record with the
+// next free number. It writes files only; committing them stays with whoever
+// made the change.
 package docsops
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,100 +16,6 @@ import (
 	"github.com/cognixws/cognix-devflow/internal/contract"
 	"github.com/cognixws/cognix-devflow/internal/gitx"
 )
-
-var topicName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
-
-// AddDebt appends an open item under "## Debts" in topics/<topic>.md,
-// creating the file or the heading when missing. It returns the file.
-func AddDebt(root string, c *contract.Contract, topic, text string) (string, error) {
-	if !topicName.MatchString(topic) {
-		return "", fmt.Errorf("topic %q: use lower-case letters, digits and dashes", topic)
-	}
-	text = oneLine(text)
-	if text == "" {
-		return "", errors.New("the debt needs a sentence")
-	}
-	rel := filepath.ToSlash(filepath.Join(c.Docs.Topics, topic+".md"))
-	full := filepath.Join(root, rel)
-	b, err := os.ReadFile(full)
-	if errors.Is(err, os.ErrNotExist) {
-		b = []byte("# " + topic + "\n\n## Next\n\n## Debts\n")
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return "", err
-		}
-	} else if err != nil {
-		return "", err
-	}
-	s := string(b)
-	item := "- [ ] " + text
-	if strings.Contains(s, item) {
-		return rel, nil
-	}
-	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
-	at := -1
-	for i, l := range lines {
-		if strings.TrimSpace(l) == "## Debts" {
-			at = i
-		}
-	}
-	if at < 0 {
-		lines = append(lines, "", "## Debts", "", item)
-	} else {
-		end := len(lines)
-		for i := at + 1; i < len(lines); i++ {
-			if strings.HasPrefix(lines[i], "## ") {
-				end = i
-				break
-			}
-		}
-		// insert after the last non-blank line of the section
-		ins := end
-		for ins > at+1 && strings.TrimSpace(lines[ins-1]) == "" {
-			ins--
-		}
-		if ins == at+1 {
-			lines = insert(lines, ins, "", item)
-		} else {
-			lines = insert(lines, ins, item)
-		}
-	}
-	return rel, os.WriteFile(full, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
-}
-
-// PayDebt marks the open item that starts with text as paid, keeping the
-// line. It refuses when none or several match.
-func PayDebt(root string, c *contract.Contract, topic, text, note string) (string, error) {
-	if !topicName.MatchString(topic) {
-		return "", fmt.Errorf("topic %q: use lower-case letters, digits and dashes", topic)
-	}
-	text = oneLine(text)
-	rel := filepath.ToSlash(filepath.Join(c.Docs.Topics, topic+".md"))
-	full := filepath.Join(root, rel)
-	b, err := os.ReadFile(full)
-	if err != nil {
-		return "", err
-	}
-	lines := strings.Split(string(b), "\n")
-	hit := -1
-	for i, l := range lines {
-		t := strings.TrimSpace(l)
-		if strings.HasPrefix(t, "- [ ] ") && strings.HasPrefix(strings.TrimPrefix(t, "- [ ] "), text) {
-			if hit >= 0 {
-				return "", fmt.Errorf("more than one open item starts with %q; quote more of it", text)
-			}
-			hit = i
-		}
-	}
-	if hit < 0 {
-		return "", fmt.Errorf("no open item in %s starts with %q", rel, text)
-	}
-	paid := "paid " + time.Now().Format("2006-01-02")
-	if n := oneLine(note); n != "" {
-		paid += ": " + n
-	}
-	lines[hit] = strings.Replace(lines[hit], "- [ ] ", "- [x] ", 1) + " — " + paid
-	return rel, os.WriteFile(full, []byte(strings.Join(lines, "\n")), 0o644)
-}
 
 var adrNum = regexp.MustCompile(`^(\d{4})-`)
 var adrName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,59}$`)
@@ -229,10 +134,4 @@ func template(root, dir string) string {
 
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
-}
-
-func insert(s []string, at int, items ...string) []string {
-	out := append([]string{}, s[:at]...)
-	out = append(out, items...)
-	return append(out, s[at:]...)
 }

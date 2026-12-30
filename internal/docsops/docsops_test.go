@@ -20,47 +20,6 @@ func c(t *testing.T) *contract.Contract {
 	return ct
 }
 
-func TestDebtAddAndPay(t *testing.T) {
-	root := t.TempDir()
-	ct := c(t)
-	rel, err := AddDebt(root, ct, "cart", "Coupons stack with the Pix discount")
-	if err != nil || rel != "docs/handoff/open/cart.md" {
-		t.Fatal(rel, err)
-	}
-	AddDebt(root, ct, "cart", "Refunds keep the payment id")
-	AddDebt(root, ct, "cart", "Refunds keep the payment id") // idempotent
-	b, _ := os.ReadFile(filepath.Join(root, rel))
-	if strings.Count(string(b), "- [ ]") != 2 || !strings.Contains(string(b), "## Debts\n\n- [ ] Coupons") {
-		t.Fatalf("%s", b)
-	}
-	if _, err := PayDebt(root, ct, "cart", "Refunds", "fixed in feat/refunds"); err != nil {
-		t.Fatal(err)
-	}
-	b, _ = os.ReadFile(filepath.Join(root, rel))
-	if !strings.Contains(string(b), "- [x] Refunds keep the payment id — paid ") || !strings.Contains(string(b), "fixed in feat/refunds") {
-		t.Fatalf("%s", b)
-	}
-	if _, err := PayDebt(root, ct, "cart", "Nothing like this", ""); err == nil {
-		t.Fatal("paid a missing item")
-	}
-	if _, err := AddDebt(root, ct, "Bad Topic", "x"); err == nil {
-		t.Fatal("bad topic accepted")
-	}
-}
-
-func TestDebtUnderExistingSection(t *testing.T) {
-	root := t.TempDir()
-	ct := c(t)
-	p := filepath.Join(root, "docs/handoff/open/t.md")
-	os.MkdirAll(filepath.Dir(p), 0o755)
-	os.WriteFile(p, []byte("# T\n\n## Debts\n\n- [ ] one\n\n## Later\n\n- x\n"), 0o644)
-	AddDebt(root, ct, "t", "two")
-	b, _ := os.ReadFile(p)
-	if !strings.Contains(string(b), "- [ ] one\n- [ ] two\n\n## Later") {
-		t.Fatalf("%s", b)
-	}
-}
-
 func TestNewDecisionNumbersAcrossWorktrees(t *testing.T) {
 	root := t.TempDir()
 	run := func(dir string, args ...string) {

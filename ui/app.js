@@ -238,7 +238,7 @@
         <span>${c.flaky ? chip("owed", String(c.flaky)) : '<span class="muted">—</span>'}</span>
       </div>`).join("")}
     </div>
-    <p class="muted foot">Every close also applies the Dev flow's own rules${d.rules ? " and " + esc(d.rules) + " of this project's" : ""}: notes, debts and records stay complete.</p>`;
+    <p class="muted foot">Every close also applies the Dev flow's own rules${d.rules ? " and " + esc(d.rules) + " of this project's" : ""}: notes and records stay complete.</p>`;
   }
 
   function activity(d) {

@@ -1,6 +1,6 @@
 ---
 name: decision-table
-description: When conditions interact to change an outcome (delete, restore, auth, cascade, run mode, permissions) — write the decision table before claiming done, one row per combination, each row tested or recorded as a debt.
+description: When conditions interact to change an outcome (delete, restore, auth, cascade, run mode, permissions) — write the decision table before claiming done, one row per combination, each row tested or named in your report as untested.
 ---
 
 # Decision table
@@ -14,8 +14,8 @@ polish and single-path fixes.
    only when the outcome is truly the same.
 3. Put the table where the behavior is documented (architecture notes or the
    plan), not only in the chat.
-4. Every row has a test named after it, or a debt (Dev flow **debt** tool)
-   that says which row is untested and why.
+4. Every row has a test named after it, or your report says
+   which row is untested and why.
 5. Two manual clicks are not a matrix: a row is covered when a test asserts
    its outcome.
 
