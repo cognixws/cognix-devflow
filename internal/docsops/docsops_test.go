@@ -55,4 +55,14 @@ func TestNewDecisionNumbersAcrossWorktrees(t *testing.T) {
 	if !strings.Contains(string(idx), "| [0003](0003-cache-policy.md) | Cache policy | proposed |") {
 		t.Fatalf("%s", idx)
 	}
+
+	// A branch that waits to land has its number, and may have no worktree any more.
+	run(root, "switch", "-qc", "feat/waits")
+	os.WriteFile(filepath.Join(root, "docs/decisions/0007-c.md"), []byte("x"), 0o644)
+	run(root, "add", "docs/decisions/0007-c.md")
+	run(root, "commit", "-qm", "c")
+	run(root, "switch", "-q", "-")
+	if rel, err := NewDecision(r, c(t), "next-one", ""); err != nil || rel != "docs/decisions/0008-next-one.md" {
+		t.Fatal(rel, err)
+	}
 }

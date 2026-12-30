@@ -11,7 +11,7 @@ say, it is not a decision record — write the paragraph in the project's
 architecture notes instead. A screen refinement never needs one.
 
 1. Seed it with the Dev flow **adr** tool (`flow adr <name>` in a shell): it
-   takes the next number free in every worktree and the main branch, uses the
+   takes the next number free in every worktree and local branch, uses the
    project's template and adds the index row.
 2. Fill **Boundary** first: which one, and what crosses it. The close
    refuses a new record whose Boundary line is the template's placeholder.

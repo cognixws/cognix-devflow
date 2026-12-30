@@ -21,8 +21,8 @@ var adrNum = regexp.MustCompile(`^(\d{4})-`)
 var adrName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,59}$`)
 
 // NewDecision seeds decisions/NNNN-<name>.md with the next number free in
-// this checkout, every worktree of the repository and the main branch, and
-// appends its row to the index when the folder has a README.md.
+// this checkout, every worktree of the repository, the main branch and every
+// local branch (one that waits to land may have no worktree), and appends its row to the index when the folder has a README.md.
 func NewDecision(r *gitx.Repo, c *contract.Contract, name, title string) (string, error) {
 	if !adrName.MatchString(name) {
 		return "", fmt.Errorf("name %q: use lower-case letters, digits and dashes", name)
@@ -46,7 +46,15 @@ func NewDecision(r *gitx.Repo, c *contract.Contract, name, title string) (string
 			}
 		}
 	}
-	if out, err := r.Git("ls-tree", "--name-only", c.Main, dir+"/"); err == nil {
+	refs := []string{c.Main}
+	if out, err := r.Git("for-each-ref", "--format=%(refname)", "refs/heads"); err == nil {
+		refs = append(refs, strings.Fields(out)...)
+	}
+	for _, ref := range refs {
+		out, err := r.Git("ls-tree", "--name-only", ref, dir+"/")
+		if err != nil {
+			continue
+		}
 		for _, f := range strings.Split(out, "\n") {
 			if m := adrNum.FindStringSubmatch(filepath.Base(f)); m != nil {
 				n, _ := strconv.Atoi(m[1])

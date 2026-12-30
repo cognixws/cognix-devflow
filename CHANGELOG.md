@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.1
+
+- A new decision record takes a number that no local branch uses. Before, a branch that waited to land and had no worktree was not looked at, and two records could get the same number.
+
 ## 0.28.0
 
 - Debts are gone: the `debt` tool, `flow debt`, and the rule that refused a deleted open item. What an agent leaves open, or could not verify, goes in its report to whoever gave it the task. The files under `docs/handoff/open` stay as they are, and are the project's own to keep or delete.
