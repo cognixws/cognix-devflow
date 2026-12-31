@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -78,6 +77,13 @@ func (c *Client) LaunchReviewer(id string, launch CheckLaunch) error {
 
 var ErrAttempts = errors.New("the 3 sealed attempts on this branch are used up; the owner decides")
 
+// attemptsError is ErrAttempts in the app's words: which branch and review
+// stop this one, and who decides.
+type attemptsError string
+
+func (e attemptsError) Error() string        { return string(e) }
+func (e attemptsError) Is(target error) bool { return target == ErrAttempts }
+
 func (c *Client) RequestCheck(provider, agent, revision string, strict bool) (CheckRun, error) {
 	request := map[string]any{"agentId": agent, "revision": revision}
 	if strict {
@@ -118,11 +124,8 @@ func (c *Client) checkOnce(ctx context.Context, method, path string, body []byte
 	}
 	defer done()
 	if method == http.MethodPost && resp.StatusCode == http.StatusTooManyRequests {
-		var why struct{ Error string }
-		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&why) == nil {
-			if suffix, ok := strings.CutPrefix(why.Error, ErrAttempts.Error()); ok && strings.HasPrefix(suffix, ` (review branch "`) && strings.HasSuffix(suffix, `")`) && !strings.ContainsAny(suffix, "\r\n") {
-				return CheckRun{}, fmt.Errorf("%w%s", ErrAttempts, suffix)
-			}
+		if why := refusal(resp.Body); why != noReason {
+			return CheckRun{}, attemptsError(why)
 		}
 		return CheckRun{}, ErrAttempts
 	}
@@ -170,16 +173,18 @@ func checkRecord(body io.Reader) (CheckRun, error) {
 	return out.Run, nil
 }
 
+const noReason = "check unavailable"
+
 // refusal reads the host's one-line reason. It is shown to the person, so
 // keep it short and printable; an unreadable body says so.
 func refusal(body io.Reader) string {
 	var why struct{ Error string }
 	if json.NewDecoder(io.LimitReader(body, 4096)).Decode(&why) != nil {
-		return "check unavailable"
+		return noReason
 	}
 	msg := strings.Join(strings.FieldsFunc(why.Error, func(r rune) bool { return !unicode.IsPrint(r) || unicode.IsSpace(r) }), " ")
 	if msg == "" {
-		return "check unavailable"
+		return noReason
 	}
 	if r := []rune(msg); len(r) > 300 {
 		msg = string(r[:300]) + "…"

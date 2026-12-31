@@ -1,0 +1,1 @@
+- When a branch has no review attempts left, Close shows the reason the app gives: which branch and review stop it, and who decides. Before, it always showed the same sentence.

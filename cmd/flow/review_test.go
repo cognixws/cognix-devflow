@@ -125,6 +125,9 @@ func TestReviewStandalone(t *testing.T) {
 	}
 }
 
+// What the app answers when another branch's Hold stops this one.
+const heldElsewhere = `the 3 sealed attempts are used up: branch "feat/original"; on hold since review_ABCDEFGHIJKLMNOPQRSTUVWXYZ: the lead who held it (picode review limit review_ABCDEFGHIJKLMNOPQRSTUVWXYZ extra or waiver) or the owner decides`
+
 func TestReviewClose(t *testing.T) {
 	t.Setenv("FLOW_TEST_AS_CLI", "1")
 	exe, err := os.Executable()
@@ -200,7 +203,7 @@ func TestReviewClose(t *testing.T) {
 					requests.Add(1)
 					if kind == "stacked" {
 						w.WriteHeader(429)
-						writeJSON(w, map[string]string{"error": hostapi.ErrAttempts.Error() + ` (review branch "feat/original")`})
+						writeJSON(w, map[string]string{"error": heldElsewhere + "\n"})
 						return
 					}
 					if kind == "attempts" {
@@ -295,9 +298,6 @@ func TestReviewClose(t *testing.T) {
 			}
 			run := Run{Kind: "close", WorkDir: dir, Workspace: "w1", Agent: req.Agent, Branch: "feature"}
 			(&server{exe: exe}).runCommand(&run, req)
-			if kind == "stacked" && !strings.Contains(string(run.Result), "feat/original") {
-				t.Fatalf("missing source branch: %s", run.Result)
-			}
 			if kind == "noRubric" {
 				var out closeOut
 				if err := json.Unmarshal(run.Result, &out); err != nil {
@@ -326,6 +326,8 @@ func TestReviewClose(t *testing.T) {
 				"otherAnswers": "The \"checker\" extension reviews Git changes in this workspace, but the contract asks for \"review\". Turn it off in Extensions, or name it as review.provider in the contract.",
 				"multiple":     "More than one extension reviews Git changes in this workspace: review, other. The contract names \"review\": keep it on and turn off the rest in Extensions.",
 				"refused":      "Review could not start (host 409): No eligible reviewer from another [31m vendor is available.",
+				"stacked":      heldElsewhere,
+				"attempts":     hostapi.ErrAttempts.Error(),
 				"refusedBare":  "Review could not start (host 502): check unavailable",
 			}[kind]; want != "" {
 				var out closeOut

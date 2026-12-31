@@ -84,7 +84,7 @@ func (s *server) checkReview(run *Run, req startReq, project hostapi.Project, re
 		out.Findings = append(out.Findings, validate.Finding{Level: validate.Fail, Code: "review", Message: err.Error()})
 		out.Next = "Resolve the review issue and close again."
 		if errors.Is(err, hostapi.ErrAttempts) {
-			out.Next = "Wait for the owner’s Inbox decision."
+			out.Next = "Wait for that decision."
 		}
 	case !allOK(out.Checks):
 		run.ExitCode, out.OK = 1, false
