@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.3
+
+- When a review ends FIX and it was the last attempt, Close and Wait say so: the review, the commit, and that the same commit is not to be closed again. Repair first, then ask for one more attempt. When no attempt was left before the close began, they say that no reviewer read this commit. Status shows the same next step while the branch is still at that commit.
+
 ## 0.28.2
 
 - When a branch has no review attempts left, Close shows the reason the app gives: which branch and review stop it, and who decides. Before, it always showed the same sentence.
