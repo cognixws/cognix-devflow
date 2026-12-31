@@ -79,7 +79,7 @@ func cmdToolsExec(stdin io.Reader, stdout io.Writer) error {
 		result := local(func(w io.Writer) error { return cmdStatus(nil, w) }, func(w io.Writer) error { return cmdStatus([]string{"--json"}, w) })
 		if info, err := readServe(req.Context.DataDir); err == nil && req.CallerProof != "" && !result.IsError {
 			if status, err := call(info, "POST", "/runs", startReq{Kind: "status"}, req.CallerProof); err == nil {
-				result = describeRuns(status.QueueInfo.describe(result), status.Runs)
+				result = describeStatus(result, status)
 			}
 		}
 		return writeTool(stdout, result)
@@ -238,6 +238,35 @@ func changeRun(dataDir string, request startReq) toolResult {
 		text = strings.TrimSpace(fmt.Sprintf("The %s of %s is now %s in the list (run %s). %s", run.Kind, or(run.Branch, "a detached HEAD"), ordinal(run.Position), run.ID, run.Note))
 	}
 	return toolResult{Content: []toolContent{{Type: "text", Text: text}}, StructuredContent: map[string]any{"run": run.ID, "state": run.State, "position": run.Position}}
+}
+
+// describeStatus adds the daemon's advice for this branch's Next line and the
+// checks and closes the caller can cancel or move.
+func describeStatus(result toolResult, status *Run) toolResult {
+	if status.StatusNext != "" {
+		result = withNext(result, status.StatusNext)
+	}
+	return describeRuns(status.QueueInfo.describe(result), status.Runs)
+}
+
+// withNext replaces the status Next line and its JSON value.
+func withNext(result toolResult, next string) toolResult {
+	if len(result.Content) > 0 {
+		text := result.Content[0].Text
+		if i := strings.LastIndex(text, "\nNext: "); i >= 0 {
+			rest := text[i+len("\nNext: "):]
+			if j := strings.IndexByte(rest, '\n'); j >= 0 {
+				text = text[:i] + "\nNext: " + next + rest[j:]
+			} else {
+				text = text[:i] + "\nNext: " + next
+			}
+			result.Content[0].Text = text
+		}
+	}
+	if result.StructuredContent != nil {
+		result.StructuredContent["next"] = next
+	}
+	return result
 }
 
 // runResult renders a run the way the CLI would print it.

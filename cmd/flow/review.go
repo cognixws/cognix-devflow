@@ -18,12 +18,13 @@ import (
 )
 
 type closeReview struct {
-	Note     string `json:"note,omitempty"`
-	BlockP3  bool   `json:"blockP3,omitempty"`
-	Provider string `json:"provider"`
-	Builder  string `json:"builder,omitempty"`
-	ID       string `json:"id,omitempty"`
-	Verdict  string `json:"verdict,omitempty"`
+	Note         string `json:"note,omitempty"`
+	BlockP3      bool   `json:"blockP3,omitempty"`
+	Provider     string `json:"provider"`
+	Builder      string `json:"builder,omitempty"`
+	ID           string `json:"id,omitempty"`
+	Verdict      string `json:"verdict,omitempty"`
+	AttemptsUsed bool   `json:"attemptsUsed,omitempty"`
 }
 
 // readIt says where the findings of a PASS are. The app gives this extension the
@@ -81,10 +82,20 @@ func (s *server) checkReview(run *Run, req startReq, project hostapi.Project, re
 	switch {
 	case err != nil:
 		run.ExitCode = 1
-		out.Findings = append(out.Findings, validate.Finding{Level: validate.Fail, Code: "review", Message: err.Error()})
-		out.Next = "Resolve the review issue and close again."
-		if errors.Is(err, hostapi.ErrAttempts) {
-			out.Next = "Wait for that decision."
+		var ended reviewEndedFix
+		var notRun reviewNotRun
+		switch {
+		case errors.As(err, &ended):
+			out.Findings = append(out.Findings,
+				validate.Finding{Level: validate.Fail, Code: "review", Message: ended.Error()},
+				validate.Finding{Level: validate.Fail, Code: "review", Message: hostapi.ErrAttempts.Error() + ". The same commit must not be closed again: repair first, then ask for one more attempt with review " + out.Review.ID + "."})
+			out.Next = "Repair first, then ask for one more attempt with review " + out.Review.ID + "."
+		default:
+			out.Findings = append(out.Findings, validate.Finding{Level: validate.Fail, Code: "review", Message: err.Error()})
+			out.Next = "Resolve the review issue and close again."
+			if errors.As(err, &notRun) || errors.Is(err, hostapi.ErrAttempts) {
+				out.Next = "Wait for that decision."
+			}
 		}
 	case !allOK(out.Checks):
 		run.ExitCode, out.OK = 1, false
@@ -98,6 +109,19 @@ func (s *server) checkReview(run *Run, req startReq, project hostapi.Project, re
 	}
 	run.Result, _ = json.Marshal(out)
 }
+
+// reviewEndedFix is a review that ended FIX and used the last attempt. The
+// builder must repair and commit before asking for one more attempt.
+type reviewEndedFix struct{}
+
+func (reviewEndedFix) Error() string {
+	return "Review returned FIX. Check the findings sent to the builder."
+}
+
+// reviewNotRun is a close whose review never ran because no attempt was left.
+type reviewNotRun string
+
+func (e reviewNotRun) Error() string { return string(e) }
 
 // reviewLimit is how long a close waits for the verdict, and reviewPause the
 // time between two looks at it. They are variables for the tests.
@@ -143,6 +167,7 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 	matches := func(record hostapi.CheckRun) bool {
 		return record.BlockP3 == bool(policy.Review.BlockOn) && record.ID == start.ID && record.Provider == provider && record.Revision == out.Head && record.Subject.Kind == "git" && record.Subject.Ref == out.Branch && record.Subject.Version == out.Base+".."+out.Head
 	}
+	var lastFix *askedReview
 	before := run.waitsFor(provider, out.Base, out.Head, bool(policy.Review.BlockOn))
 	if before == nil {
 		// An earlier close of this same commit can have had its PASS and then
@@ -164,6 +189,9 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 			if record.State == "running" || record.State == "done" && (record.Verdict == "PASS" || unread && record.Verdict != "" && !record.AttemptsUsed) {
 				before = last
 			}
+			if record.State == "done" && record.Verdict == "FIX" && record.AttemptsUsed {
+				lastFix = last
+			}
 		}
 	}
 	if before != nil {
@@ -176,7 +204,11 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 	} else {
 		start, err = host.RequestCheck(provider, builder, out.Head, bool(policy.Review.BlockOn))
 		if errors.Is(err, hostapi.ErrAttempts) {
-			return err
+			if lastFix != nil {
+				out.Review.ID, out.Review.Verdict, out.Review.AttemptsUsed = lastFix.ID, "FIX", true
+				return reviewEndedFix{}
+			}
+			return s.noAttempts(run, err)
 		}
 		if err != nil {
 			return reviewStartError(err)
@@ -206,6 +238,10 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 			out.Review.Note = "no target rubric"
 		}
 		if record.AttemptsUsed {
+			if record.State == "done" && record.Verdict == "FIX" {
+				out.Review.Verdict, out.Review.AttemptsUsed = "FIX", true
+				return reviewEndedFix{}
+			}
 			return hostapi.ErrAttempts
 		}
 		if record.State == "done" && record.Verdict == "PASS" || record.OwnerWaiver && record.State != "running" {
@@ -249,6 +285,78 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 			return errReviewDeadline
 		}
 	}
+}
+
+// statusNext is the short Next line for a branch whose last close ended FIX
+// on its last attempt, while HEAD is still the commit it reviewed.
+func (s *server) statusNext(req startReq) string {
+	repo, err := gitx.Open(req.WorkDir)
+	if err != nil {
+		return ""
+	}
+	branch := repo.Branch()
+	head, err := repo.Head()
+	if branch == "" || err != nil {
+		return ""
+	}
+	s.mu.Lock()
+	var latest *Run
+	for _, r := range s.runs {
+		if r.Kind != "close" || r.State == "cancelled" || r.Workspace != req.Workspace || r.Branch != branch {
+			continue
+		}
+		if latest == nil || r.StartedAt.After(latest.StartedAt) {
+			latest = r
+		}
+	}
+	var result json.RawMessage
+	state := ""
+	if latest != nil {
+		result, state = latest.Result, latest.State
+	}
+	s.mu.Unlock()
+	if latest == nil || state != "done" {
+		return ""
+	}
+	var out closeOut
+	if json.Unmarshal(result, &out) != nil || out.Head != head || out.Branch != branch || out.Review == nil ||
+		out.Review.Verdict != "FIX" || !out.Review.AttemptsUsed || !checkID.MatchString(out.Review.ID) {
+		return ""
+	}
+	return "Review " + out.Review.ID + " ended FIX on " + short(head) + "; no attempt left. Repair, commit, then ask for one more."
+}
+
+// noAttempts says that the app refused a new review because no attempt is
+// left, when this close did not read a FIX that used the last one. A Hold
+// carries its own words and stays as it is.
+func (s *server) noAttempts(run *Run, err error) error {
+	why := err.Error()
+	if strings.Contains(why, "on hold since") {
+		return err
+	}
+	msg := "The Review did not run because no attempt was left when Close began: no reviewer read this commit."
+	if last := s.branchReview(run); last != nil {
+		msg += " The last review is " + last.ID + "."
+	}
+	return reviewNotRun(msg + " " + why)
+}
+
+// branchReview is the newest review that an earlier close of this branch asked
+// for, at any commit.
+func (s *server) branchReview(run *Run) *askedReview {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var last *askedReview
+	var at time.Time
+	for _, r := range s.runs {
+		if r.ID == run.ID || r.Kind != "close" || r.Workspace != run.Workspace || r.Branch != run.Branch || r.StartedAt.Before(at) {
+			continue
+		}
+		if a := r.reviewed(); a != nil && checkID.MatchString(a.ID) {
+			last, at = a, r.StartedAt
+		}
+	}
+	return last
 }
 
 // lastReview is the newest review that an earlier close of this branch asked

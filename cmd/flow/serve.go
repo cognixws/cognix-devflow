@@ -37,10 +37,11 @@ type Run struct {
 
 	Branches []string `json:"branches,omitempty"`
 	// In answers only, never in a run's file.
-	QueueInfo *queueInfo `json:"queueInfo,omitempty"`
-	Runs      []runLine  `json:"runs,omitempty"`
-	Now       *progress  `json:"now,omitempty"`
-	Note      string     `json:"note,omitempty"`
+	QueueInfo  *queueInfo `json:"queueInfo,omitempty"`
+	Runs       []runLine  `json:"runs,omitempty"`
+	StatusNext string     `json:"statusNext,omitempty"`
+	Now        *progress  `json:"now,omitempty"`
+	Note       string     `json:"note,omitempty"`
 
 	person       bool            // only the requester may share a pending run
 	resume       *resume         // while a check or close runs; see resume.go
@@ -304,7 +305,7 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	}
 	switch req.Kind {
 	case "status":
-		writeJSON(w, Run{QueueInfo: s.discover(req.WorkDir, req.Workspace), Runs: s.actionable(s.actor(req.Agent, req.Workspace))})
+		writeJSON(w, Run{QueueInfo: s.discover(req.WorkDir, req.Workspace), Runs: s.actionable(s.actor(req.Agent, req.Workspace)), StatusNext: s.statusNext(req)})
 		return
 	case "cancel", "next":
 		act := s.cancel

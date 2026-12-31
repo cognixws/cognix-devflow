@@ -376,7 +376,11 @@ func finishClose(w io.Writer, out closeOut, asJSON bool, code int) error {
 				fmt.Fprintf(w, "· %-12s not run: waits for the review to pass\n", strings.Join(out.Waiting, ", "))
 			}
 			if out.Review != nil && out.Review.ID != "" {
-				fmt.Fprintf(w, "Review %s · %s · %s\n", out.Review.ID, out.Review.Verdict, short(out.Head))
+				if out.Review.AttemptsUsed {
+					fmt.Fprintf(w, "Review %s: %s on %s\n", out.Review.ID, out.Review.Verdict, short(out.Head))
+				} else {
+					fmt.Fprintf(w, "Review %s · %s · %s\n", out.Review.ID, out.Review.Verdict, short(out.Head))
+				}
 				if out.Review.Note != "" {
 					fmt.Fprintln(w, "Review note · "+out.Review.Note)
 				}

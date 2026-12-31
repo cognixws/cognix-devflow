@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const reviewSection = `{"flow":1,"full":"true","review":{"provider":"review","on":"close","require":"PASS"}}`
@@ -327,7 +328,7 @@ func TestReviewClose(t *testing.T) {
 				"multiple":     "More than one extension reviews Git changes in this workspace: review, other. The contract names \"review\": keep it on and turn off the rest in Extensions.",
 				"refused":      "Review could not start (host 409): No eligible reviewer from another [31m vendor is available.",
 				"stacked":      heldElsewhere,
-				"attempts":     hostapi.ErrAttempts.Error(),
+				"attempts":     "The Review did not run because no attempt was left when Close began: no reviewer read this commit. " + hostapi.ErrAttempts.Error(),
 				"refusedBare":  "Review could not start (host 502): check unavailable",
 			}[kind]; want != "" {
 				var out closeOut
@@ -351,6 +352,199 @@ func TestReviewClose(t *testing.T) {
 				t.Fatalf("requests=%d want %d result=%s error=%s", requests.Load(), want, run.Result, run.Stderr)
 			}
 		})
+	}
+}
+
+type attemptsHost struct {
+	t               *testing.T
+	dir, base, head string
+	record          map[string]any
+	refuse          string
+	posts, reads    atomic.Int32
+}
+
+func (h *attemptsHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	record := func() map[string]any {
+		rec := map[string]any{"id": "review_123", "revision": h.head, "provider": "review", "state": "done", "verdict": "FIX", "attemptsUsed": true, "subject": map[string]string{"kind": "git", "ref": "feature", "version": h.base + ".." + h.head}}
+		for k, v := range h.record {
+			rec[k] = v
+		}
+		return rec
+	}
+	switch r.URL.Path {
+	case "/api/ext/v1/workspaces/w1/project":
+		writeJSON(w, hostapi.Project{Found: true, Trusted: true, Digest: "known", Section: json.RawMessage(reviewSection)})
+	case "/api/ext/v1/workspaces":
+		writeJSON(w, map[string]any{"workspaces": []hostapi.Workspace{{ID: "w1", Path: h.dir, ExtensionOn: true}}})
+	case "/api/ext/v1/agents":
+		writeJSON(w, map[string]any{"agents": []hostapi.Agent{{ID: "a1", WorkDir: h.dir}}})
+	case "/api/ext/v1/checks":
+		writeJSON(w, map[string]any{"providers": []string{"review"}})
+	case "/api/ext/v1/checks/review/runs":
+		h.posts.Add(1)
+		if h.refuse != "" {
+			w.WriteHeader(429)
+			if h.refuse != "-" {
+				writeJSON(w, map[string]string{"error": h.refuse})
+			}
+			return
+		}
+		w.WriteHeader(201)
+		writeJSON(w, map[string]any{"run": record()})
+	case "/api/ext/v1/checks/review/runs/review_123":
+		h.reads.Add(1)
+		writeJSON(w, map[string]any{"run": record()})
+	default:
+		h.t.Error("unexpected request", r.URL)
+		w.WriteHeader(404)
+	}
+}
+
+// A review that ended FIX on the last attempt names the review and says not
+// to close that commit again. A close refused because no attempt was left
+// when it began says no reviewer read this commit, with the last review.
+func TestReviewAttemptsText(t *testing.T) {
+	t.Setenv("FLOW_TEST_AS_CLI", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PICODE_EXT_TOKEN", "test")
+	t.Setenv("PICODE_CA_FILE", "")
+	newCase := func(t *testing.T) (*attemptsHost, *server) {
+		t.Helper()
+		dir := reviewBranch(t, reviewSection)
+		base, head := git(t, dir, "rev-parse", "main"), git(t, dir, "rev-parse", "HEAD")
+		h := &attemptsHost{t: t, dir: dir, base: base, head: head}
+		srv := httptest.NewServer(h)
+		t.Cleanup(srv.Close)
+		t.Setenv("PICODE_URL", srv.URL)
+		return h, &server{exe: exe, runs: map[string]*Run{}}
+	}
+	req := func(h *attemptsHost) startReq {
+		return startReq{Kind: "close", Agent: "a1", WorkDir: h.dir, Workspace: "w1", RequestID: "signed"}
+	}
+	run := func(h *attemptsHost, id string) Run {
+		return Run{ID: id, Kind: "close", WorkDir: h.dir, Workspace: "w1", Agent: "a1", Branch: "feature"}
+	}
+	text := func(t *testing.T, r Run) (closeOut, string) {
+		t.Helper()
+		var out closeOut
+		if err := json.Unmarshal(r.Result, &out); err != nil {
+			t.Fatalf("result %s: %v", r.Result, err)
+		}
+		var b strings.Builder
+		if err := finishClose(&b, out, false, r.ExitCode); err != nil && r.ExitCode == 0 {
+			t.Fatal(err)
+		}
+		return out, b.String()
+	}
+	ordinaryFix := "Review returned FIX. Check the findings sent to the builder."
+	finalFix := hostapi.ErrAttempts.Error() + ". The same commit must not be closed again: repair first, then ask for one more attempt with review review_123."
+	const nextFix = "Repair first, then ask for one more attempt with review review_123."
+	checkFix := func(t *testing.T, h *attemptsHost, r Run) {
+		t.Helper()
+		if r.ExitCode != 1 || h.posts.Load() == 0 {
+			t.Fatalf("code %d, %d requests: %s %s", r.ExitCode, h.posts.Load(), r.Result, r.Stderr)
+		}
+		out, said := text(t, r)
+		if out.Review == nil || out.Review.ID != "review_123" || out.Review.Verdict != "FIX" || !out.Review.AttemptsUsed {
+			t.Fatalf("review %+v", out.Review)
+		}
+		if n := len(out.Findings); n < 2 || out.Findings[n-2].Message != ordinaryFix || out.Findings[n-1].Message != finalFix {
+			t.Fatalf("findings %+v", out.Findings)
+		}
+		if out.Next != nextFix {
+			t.Fatalf("next %q", out.Next)
+		}
+		first := "Review review_123: FIX on " + short(h.head) + "\n"
+		if !strings.Contains(said, first) || !strings.Contains(said, "✗ "+ordinaryFix+"\n") || !strings.Contains(said, "✗ "+finalFix+"\n") ||
+			!strings.Contains(said, "Next: "+nextFix+"\n") || strings.Contains(said, "no reviewer read this commit") || strings.Contains(said, "Review review_123 · FIX") {
+			t.Fatalf("text\n%s", said)
+		}
+	}
+
+	t.Run("final FIX", func(t *testing.T) {
+		h, s := newCase(t)
+		r := run(h, "close1")
+		s.runCommand(&r, req(h))
+		if h.posts.Load() != 1 || h.reads.Load() == 0 {
+			t.Fatalf("%d posts, %d reads", h.posts.Load(), h.reads.Load())
+		}
+		checkFix(t, h, r)
+	})
+
+	t.Run("same commit again", func(t *testing.T) {
+		h, s := newCase(t)
+		first := run(h, "close1")
+		s.runCommand(&first, req(h))
+		checkFix(t, h, first)
+		first.State = "done"
+		s.runs[first.ID] = &first
+		h.refuse = `the 3 sealed attempts are used up: branch "feature"; the owner decides`
+		second := run(h, "close2")
+		s.runCommand(&second, req(h))
+		if h.posts.Load() != 2 {
+			t.Fatalf("%d posts", h.posts.Load())
+		}
+		checkFix(t, h, second)
+	})
+
+	t.Run("no attempt left at start", func(t *testing.T) {
+		h, s := newCase(t)
+		old := Run{ID: "old", Kind: "close", WorkDir: h.dir, Workspace: "w1", Branch: "feature", State: "done", StartedAt: time.Now().Add(-time.Minute),
+			Result: json.RawMessage(`{"head":"` + h.base + `","base":"` + h.base + `","branch":"feature","review":{"id":"review_old1","provider":"review","verdict":"FIX"}}`)}
+		s.runs[old.ID] = &old
+		h.refuse = `the 3 sealed attempts are used up: branch "feature"; the owner decides`
+		r := run(h, "close3")
+		s.runCommand(&r, req(h))
+		if r.ExitCode != 1 || h.posts.Load() != 1 || h.reads.Load() != 0 {
+			t.Fatalf("code %d, %d posts, %d reads: %s %s", r.ExitCode, h.posts.Load(), h.reads.Load(), r.Result, r.Stderr)
+		}
+		out, said := text(t, r)
+		want := `The Review did not run because no attempt was left when Close began: no reviewer read this commit. The last review is review_old1. the 3 sealed attempts are used up: branch "feature"; the owner decides`
+		if out.Review == nil || out.Review.ID != "" || out.Review.Verdict != "" || out.Review.AttemptsUsed {
+			t.Fatalf("review %+v", out.Review)
+		}
+		if len(out.Findings) == 0 || out.Findings[len(out.Findings)-1].Message != want || out.Next != "Wait for that decision." {
+			t.Fatalf("findings %+v next %q", out.Findings, out.Next)
+		}
+		if !strings.Contains(said, "✗ "+want+"\n") || strings.Contains(said, "Review review_old1") {
+			t.Fatalf("text\n%s", said)
+		}
+	})
+}
+
+// Status replaces only its Next line for the branch while HEAD is the commit
+// whose last close ended FIX with no attempt left.
+func TestReviewStatusNext(t *testing.T) {
+	dir := reviewBranch(t, reviewSection)
+	head := git(t, dir, "rev-parse", "HEAD")
+	run := Run{ID: "c1", Kind: "close", WorkDir: dir, Workspace: "w1", Branch: "feature", State: "done", StartedAt: time.Now().UTC(),
+		Result: json.RawMessage(`{"head":"` + head + `","branch":"feature","review":{"id":"review_123","provider":"review","verdict":"FIX","attemptsUsed":true}}`)}
+	s := &server{runs: map[string]*Run{run.ID: &run}}
+	req := startReq{WorkDir: dir, Workspace: "w1"}
+	want := "Review review_123 ended FIX on " + short(head) + "; no attempt left. Repair, commit, then ask for one more."
+	if got := s.statusNext(req); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	result := toolResult{Content: []toolContent{{Type: "text", Text: "Dev flow · feature · worktree · 1 ahead, 0 behind main · 0 uncommitted\nChecks this change needs: none\nNext: close the change; then write what it is owed, commit, and land"}}, StructuredContent: map[string]any{"next": "close the change"}}
+	got := describeStatus(result, &Run{StatusNext: want})
+	if got.Content[0].Text != "Dev flow · feature · worktree · 1 ahead, 0 behind main · 0 uncommitted\nChecks this change needs: none\nNext: "+want || got.StructuredContent["next"] != want {
+		t.Fatalf("status\n%s\n%v", got.Content[0].Text, got.StructuredContent)
+	}
+	git(t, dir, "commit", "--allow-empty", "-qm", "moved")
+	if got := s.statusNext(req); got != "" {
+		t.Fatalf("still says %q after HEAD moved", got)
+	}
+	// A newer close of the same commit replaces the old FIX advice.
+	run2 := run
+	run2.ID, run2.StartedAt = "c2", time.Now().UTC().Add(time.Minute)
+	run2.Result = json.RawMessage(`{"head":"` + head + `","branch":"feature","review":{"id":"review_123","provider":"review","verdict":"PASS"}}`)
+	s.runs[run2.ID] = &run2
+	git(t, dir, "reset", "--hard", head)
+	if got := s.statusNext(req); got != "" {
+		t.Fatalf("old FIX stays after a newer close: %q", got)
 	}
 }
 
