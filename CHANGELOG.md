@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.2
+
+- When a branch has no review attempts left, Close shows the reason the app gives: which branch and review stop it, and who decides. Before, it always showed the same sentence.
+
 ## 0.28.1
 
 - A new decision record takes a number that no local branch uses. Before, a branch that waited to land and had no worktree was not looked at, and two records could get the same number.
