@@ -1,6 +1,8 @@
 package contract
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -185,5 +187,20 @@ func TestFullTimeLimit(t *testing.T) {
 		if err != nil || (Check{TimeoutMin: c.FullTimeoutMin}).Limit() != tc.minutes {
 			t.Errorf("%s: %v %+v", tc.name, err, c)
 		}
+	}
+}
+
+// The app's answer writes & < > as \u0026 and so on.
+func TestDigestIgnoresEscaping(t *testing.T) {
+	plain := []byte(`{"flow":1,"checks":{"a":{"run":"x && y > z"}}}`)
+	var app bytes.Buffer
+	json.HTMLEscape(&app, plain)
+	a, err := Parse(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Parse(app.Bytes())
+	if err != nil || bytes.Equal(plain, app.Bytes()) || a.Digest() != b.Digest() {
+		t.Fatalf("%v: %s and %s", err, a.Digest(), b.Digest())
 	}
 }

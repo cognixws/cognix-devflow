@@ -4,6 +4,9 @@
 
 - A close no longer stops because a branch below yours landed while it ran. The checks stay valid, and a review that passed counts for what is left of the change. The next close of the same commit, or one that goes on after a restart, reads that review too. Before, it ended after the whole wait with "The checkout or its review settings changed", with nothing changed in the folder.
 - When something did change, the close says which: main was rewritten, the folder has uncommitted files (and names them), a new commit came, the folder is on another branch, or the review settings changed.
+- A land no longer runs the checks that the close has just passed. In COGNIX[WS] a contract with `&`, `<` or `>` in a command never matched its own record, so every land ran all of them again before it asked the Merge.
+- A land whose folder goes to another branch or a new commit before the Merge is asked stops within seconds and says so. Before, its checks ran to the end on the wrong change. Once the Merge has the request, the folder is free.
+- While its checks run, a land says that nothing was asked yet, and no longer "queued at position 1".
 
 ## 0.28.4
 

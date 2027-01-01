@@ -272,6 +272,12 @@ func withNext(result toolResult, next string) toolResult {
 // runResult renders a run the way the CLI would print it.
 func runResult(run *Run) toolResult {
 	if run.State == "running" {
+		if run.Kind == "land" && run.Now != nil {
+			return toolResult{
+				Content:           []toolContent{{Type: "text", Text: fmt.Sprintf("Still running: this land's checks run first, and nothing was asked yet (run %s). Stay on the branch until they end. Call wait with run %q.", run.ID, run.ID) + run.Now.line()}},
+				StructuredContent: run.pending(),
+			}
+		}
 		if run.Kind == "land" && run.Position > 0 {
 			return toolResult{
 				Content:           []toolContent{{Type: "text", Text: fmt.Sprintf("Still running: land is queued at position %d (run %s). Call wait with run %q.", run.Position, run.ID, run.ID) + run.Now.line()}},

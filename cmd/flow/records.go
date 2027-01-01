@@ -150,7 +150,7 @@ func cmdLandWithTrust(ctx context.Context, dir, workspace, agent, runID string, 
 		return emitLand(w, *asJSON, out, 1)
 	}
 	if command == "" {
-		return landThroughMerge(w, *asJSON, out, agent)
+		return landThroughMerge(w, *asJSON, out, agent, s)
 	}
 	if !validLandName(s.branch) {
 		out.Next = fmt.Sprintf("branch %q contains characters unsupported by landCommand", s.branch)
@@ -308,10 +308,15 @@ func emit(w io.Writer, asJSON bool, v any, text string) error {
 // landThroughMerge asks COGNIX[WS]'s Merge for the agent's change (Who
 // merges, ADR-0401 F4c) and waits for the outcome. Outside COGNIX[WS], or
 // where the person merges, it says so.
-func landThroughMerge(w io.Writer, asJSON bool, out landOut, agent string) error {
+func landThroughMerge(w io.Writer, asJSON bool, out landOut, agent string, s *session) error {
 	host := hostapi.FromEnv()
 	if host == nil || agent == "" {
 		out.Next = "this project lands through Merge in COGNIX[WS]: the change is ready when close passes; ask the person to merge it from the Merge tab"
+		return emitLand(w, asJSON, out, 1)
+	}
+	// The app takes what the agent's folder shows at this moment.
+	if why := s.left(); why != "" {
+		out.Next = why
 		return emitLand(w, asJSON, out, 1)
 	}
 	e, err := host.RequestMerge(agent)
@@ -322,6 +327,10 @@ func landThroughMerge(w io.Writer, asJSON bool, out landOut, agent string) error
 		} else {
 			out.Next = "Merge could not be asked: " + err.Error()
 		}
+		return emitLand(w, asJSON, out, 1)
+	}
+	if e.Branch != "" && e.Branch != s.branch || e.Revision != "" && e.Revision != s.head {
+		out.Next = fmt.Sprintf("the folder changed as the Merge was asked: it took %s at %s, not %s at %s. Withdraw that request in Merge if it is not wanted, go back to %s and land again", or(e.Branch, "a branch"), short(e.Revision), s.branch, short(s.head), s.branch)
 		return emitLand(w, asJSON, out, 1)
 	}
 	deadline := time.Now().Add(50 * time.Minute)
@@ -408,14 +417,64 @@ func targetContract(s *session, requireTrusted bool, ws string) (*contract.Contr
 	return c, "the contract on " + s.c.Main, nil
 }
 
+// folderLook is how often a land looks whether its folder is still on the change.
+var folderLook = 2 * time.Second
+
+// left says that the folder no longer shows the change a land is about, or "".
+// A read that fails says nothing: the next look, or the checks, will.
+func (s *session) left() string {
+	branch, head := s.repo.Branch(), ""
+	if branch == s.branch {
+		var err error
+		if head, err = s.repo.Head(); err != nil || head == s.head {
+			return ""
+		}
+		return fmt.Sprintf("the folder moved from %s to %s while this land ran, so nothing was asked. Close the new commit and land again", short(s.head), short(head))
+	}
+	if _, err := s.repo.Head(); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("the folder went from %s to %s while this land ran, so nothing was asked. Go back to %s and land again; once the Merge has the request you can change branches", s.branch, or(branch, "no branch"), s.branch)
+}
+
 // gateOnTarget runs the checks the target's contract selects for this
 // change (a green run of the same content is reused). It answers why the
 // land must stop, or "".
 func gateOnTarget(s *session, tc *contract.Contract, src string) (string, string, string) {
 	gate := *s
+	// The checks read the folder: on another branch they would run to the end
+	// and judge the wrong change.
+	ctx, stop := context.WithCancel(s.ctx)
+	moved, ended := make(chan string, 1), make(chan struct{})
+	go func() {
+		defer close(ended)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(folderLook):
+			}
+			if why := s.left(); why != "" {
+				moved <- why
+				stop()
+				return
+			}
+		}
+	}()
+	defer func() { stop(); <-ended }()
+	gate.ctx = ctx
 	gate.c = tc
 	gate.selected = scope.Select(tc, s.changed)
-	for _, r := range gate.runChecks(gate.selected.Checks, true, s.changed) {
+	results := gate.runChecks(gate.selected.Checks, true, s.changed)
+	select {
+	case why := <-moved:
+		return why, "", ""
+	default:
+	}
+	if why := s.left(); why != "" {
+		return why, "", ""
+	}
+	for _, r := range results {
 		if !r.OK && r.Skipped == "" {
 			logPath := r.LogPath
 			if logPath != "" {

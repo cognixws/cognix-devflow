@@ -323,6 +323,10 @@ func TestPickVerdicts(t *testing.T) {
 //	needs-update | agent              | merge it into your branch … Decision block
 //	needs-update | person             | waits for the person in Merge
 func TestLandThroughMergeWaitingStates(t *testing.T) {
+	here, err := openSessionIn(repo(t), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		entry map[string]any
 		want  string
@@ -337,7 +341,7 @@ func TestLandThroughMergeWaitingStates(t *testing.T) {
 		t.Setenv("PICODE_URL", host.URL)
 		t.Setenv("PICODE_EXT_TOKEN", "tok")
 		var buf strings.Builder
-		err := landThroughMerge(&buf, false, landOut{Branch: "feat/x"}, "a1")
+		err := landThroughMerge(&buf, false, landOut{Branch: "feat/x"}, "a1", here)
 		host.Close()
 		if err == nil || !strings.Contains(buf.String(), tc.want) {
 			t.Fatalf("%v: err %v, out %q, want %q", tc.entry["state"], err, buf.String(), tc.want)

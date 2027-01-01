@@ -319,12 +319,16 @@ func Parse(section []byte) (*Contract, error) {
 	if err := json.Compact(&compact, section); err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(compact.Bytes())
+	// COGNIX[WS] hands the section with & < > written as \u0026 and so on: the
+	// same contract must have one digest, or nothing that passed is reused.
+	var same bytes.Buffer
+	json.HTMLEscape(&same, compact.Bytes())
+	sum := sha256.Sum256(same.Bytes())
 	c.digest = hex.EncodeToString(sum[:])
 	return &c, nil
 }
 
-// Digest is the SHA-256 of the section's compact JSON.
+// Digest is the SHA-256 of the section's compact JSON, however it was escaped.
 func (c *Contract) Digest() string { return c.digest }
 
 // CheckNames lists the checks in name order.

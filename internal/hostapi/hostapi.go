@@ -286,6 +286,8 @@ type MergeEntry struct {
 	ID          string `json:"id"`
 	State       string `json:"state"`
 	Note        string `json:"note"`
+	Branch      string `json:"branch"`
+	Revision    string `json:"revision"`
 	Target      string `json:"target"`
 	RequestedBy string `json:"requestedBy"`
 	// Rules and Conflict say why a change waits (ADR-0411 D5, D7): the
