@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.4
+
+- `request_review` tells the workspace's lead that it can ask for a Review of any agent's branch there, by naming the agent in `builder`, while its Ask for Reviews is on. The app decides who may ask, as before.
+
 ## 0.28.3
 
 - When a review ends FIX and it was the last attempt, Close and Wait say so: the review, the commit, and that the same commit is not to be closed again. Repair first, then ask for one more attempt. When no attempt was left before the close began, they say that no reviewer read this commit. Status shows the same next step while the branch is still at that commit.

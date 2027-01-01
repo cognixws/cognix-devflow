@@ -2,7 +2,7 @@
   "id": "devflow",
   "formerly": ["picode-devflow"],
   "name": "Dev flow",
-  "version": "0.28.3",
+  "version": "0.28.4",
   "apiVersion": 41,
   "publisher": "COGNIX[WS]",
   "description": "The development flow for any stack: one worktree per agent, the checks each change needs, an independent review, a close that lists what is still owed, handoff notes and decision records. Your project binds it to its own commands in .picode.json.",
@@ -229,7 +229,7 @@
         "tools": [
           {
             "id": "request-review",
-            "description": "Request independent review of your work or a child agent's work. Git: give the branch in ref and the full merge-base..HEAD range in version. Artifact: its id in ref and optionally a version number (default live); you must have written that version, and findings become comments on it. File: a path inside your folder in ref. Text: the text in text and a short label in ref. File and text findings come back to you as a message. Always give done_when. Use labels [security] for security review, recheck for a previous FIX of the same subject, or dispute with a FIX ID and done_when as the reason.",
+            "description": "Request independent review of your work or a child agent's work. The workspace's lead can also ask for the Git branch of any agent there, naming it in builder, while its Ask for Reviews is on. Git: give the branch in ref and the full merge-base..HEAD range in version. Artifact: its id in ref and optionally a version number (default live); you must have written that version, and findings become comments on it. File: a path inside your folder in ref. Text: the text in text and a short label in ref. File and text findings come back to you as a message. Always give done_when. Use labels [security] for security review, recheck for a previous FIX of the same subject, or dispute with a FIX ID and done_when as the reason.",
             "inputSchema": {
               "type": "object",
               "required": [
