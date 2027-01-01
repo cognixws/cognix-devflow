@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.28.5
+
+- A close no longer stops because a branch below yours landed while it ran. The checks stay valid, and a review that passed counts for what is left of the change. The next close of the same commit, or one that goes on after a restart, reads that review too. Before, it ended after the whole wait with "The checkout or its review settings changed", with nothing changed in the folder.
+- When something did change, the close says which: main was rewritten, the folder has uncommitted files (and names them), a new commit came, the folder is on another branch, or the review settings changed.
+
 ## 0.28.4
 
 - `request_review` tells the workspace's lead that it can ask for a Review of any agent's branch there, by naming the agent in `builder`, while its Ask for Reviews is on. The app decides who may ask, as before.

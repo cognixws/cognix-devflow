@@ -137,6 +137,7 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 	}
 	provider := policy.Review.Provider
 	// Re-read both sides before charging and before accepting a verdict.
+	var base string // where the change starts now
 	verify := func() (string, error) {
 		current, err := s.waitProject(during, run.Workspace)
 		if err != nil || !current.Trusted || !sameProject(current, project) {
@@ -153,29 +154,41 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 		if err != nil {
 			return "", err
 		}
-		currentTree, err := openSessionIn(run.WorkDir, false, "")
-		if err != nil || currentTree.c.Review != policy.Review || currentTree.c.Main != policy.Main || len(currentTree.dirty) > 0 || currentTree.head != out.Head || currentTree.branch != run.Branch || out.Branch != run.Branch || currentTree.base != out.Base {
-			return "", errors.New("The checkout or its review settings changed. Commit the current change and close again.")
+		now, err := openSessionIn(run.WorkDir, false, "")
+		if err != nil {
+			return "", fmt.Errorf("The checkout could not be read again: %v. Close again.", err)
 		}
+		if err := unchanged(now, run, policy, out); err != nil {
+			return "", err
+		}
+		base = now.base
 		return builder, nil
 	}
 	builder, err := verify()
 	if err != nil {
 		return err
 	}
+	// A branch this one was stacked on can have landed since the close began.
+	// The checks stay valid, and what is reviewed is a part of what they saw.
+	out.Base = base
 	var start hostapi.CheckRun
 	matches := func(record hostapi.CheckRun) bool {
 		return record.BlockP3 == bool(policy.Review.BlockOn) && record.ID == start.ID && record.Provider == provider && record.Revision == out.Head && record.Subject.Kind == "git" && record.Subject.Ref == out.Branch && record.Subject.Version == out.Base+".."+out.Head
 	}
 	var lastFix *askedReview
-	before := run.waitsFor(provider, out.Base, out.Head, bool(policy.Review.BlockOn))
+	before := run.waitsFor(provider, out.Head, bool(policy.Review.BlockOn))
+	if before != nil && !covers(run.WorkDir, before.Base, out.Base) {
+		before = nil
+	}
 	if before == nil {
 		// An earlier close of this same commit can have had its PASS and then
 		// failed in a check, or been cut. The app's record decides. When it can
 		// not be read nobody knows what it says, so nothing is asked for again.
 		last, unread := s.lastReview(run, out.Head)
-		if last != nil && *last == (askedReview{ID: last.ID, Provider: provider, Builder: builder, Base: out.Base, Head: out.Head, BlockP3: bool(policy.Review.BlockOn)}) {
+		if last != nil && *last == (askedReview{ID: last.ID, Provider: provider, Builder: builder, Base: last.Base, Head: out.Head, BlockP3: bool(policy.Review.BlockOn)}) && covers(run.WorkDir, last.Base, out.Base) {
 			start.ID = last.ID
+			from := out.Base
+			out.Base = last.Base
 			record, err := host.ReadCheck(during, provider, last.ID)
 			if errors.Is(err, hostapi.ErrAway) {
 				return err
@@ -192,6 +205,9 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 			if record.State == "done" && record.Verdict == "FIX" && record.AttemptsUsed {
 				lastFix = last
 			}
+			if before == nil {
+				out.Base = from
+			}
 		}
 	}
 	if before != nil {
@@ -200,7 +216,7 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 		if before.Builder != builder {
 			return errors.New("The builder changed during review.")
 		}
-		start.ID = before.ID
+		start.ID, out.Base = before.ID, before.Base
 	} else {
 		start, err = host.RequestCheck(provider, builder, out.Head, bool(policy.Review.BlockOn))
 		if errors.Is(err, hostapi.ErrAttempts) {
@@ -212,6 +228,10 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 		}
 		if err != nil {
 			return reviewStartError(err)
+		}
+		// The app reads the base as it is asked, and it can have moved just then.
+		if from, _, ok := strings.Cut(start.Subject.Version, ".."); ok && covers(run.WorkDir, out.Base, from) {
+			out.Base = from
 		}
 		if !checkID.MatchString(start.ID) || !matches(start) {
 			return errors.New("The review assignment does not match this change.")
@@ -286,6 +306,52 @@ func (s *server) awaitReview(run *Run, req startReq, project hostapi.Project, po
 		}
 	}
 }
+
+// unchanged says what of the checkout is no longer as the close found it. A base
+// that moved forward is not a change: a branch below this one landed, and the
+// checks and the review saw all that is left, and more.
+//
+//	HEAD     | the folder  | the settings | the base            | answer
+//	the same | clean       | the same     | the same or forward | goes on
+//	the same | clean       | the same     | back or sideways    | main was rewritten
+//	any      | any         | changed      | any                 | the settings changed
+//	moved    | any         | the same     | any                 | another branch, or a new commit
+//	the same | uncommitted | the same     | any                 | uncommitted files
+func unchanged(now *session, run *Run, policy *contract.Contract, out *closeOut) error {
+	switch {
+	case now.c.Review != policy.Review || now.c.Main != policy.Main:
+		return errors.New("The review settings or the main branch in .picode.json changed while the close ran. Close again.")
+	case now.branch != run.Branch || out.Branch != run.Branch:
+		return fmt.Errorf("The folder is on %s now, not on %s. Switch back and close again.", or(now.branch, "no branch"), or(run.Branch, "no branch"))
+	case now.head != out.Head:
+		return fmt.Errorf("A new commit, %s, came while the close ran on %s. Close again to check and review it.", short(now.head), short(out.Head))
+	case len(now.dirty) > 0:
+		return fmt.Errorf("The folder has uncommitted files: %s. Commit them or put them away, then close again.", some(now.dirty, 3))
+	case !covers(run.WorkDir, out.Base, now.base):
+		return fmt.Errorf("%s was rewritten while the close ran: this branch does not start from the same commit any more. Close again.", policy.Main)
+	}
+	return nil
+}
+
+// some names the first n of them, and how many more there are.
+func some(names []string, n int) string {
+	if len(names) <= n {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(names[:n], ", "), len(names)-n)
+}
+
+// covers says whether what was read from base old has all there is from base
+// now, up to the same commit: old is now, or an ancestor of it.
+func covers(dir, old, now string) bool {
+	if old == now {
+		return true
+	}
+	repo, err := gitx.Open(dir)
+	return err == nil && checkRev.MatchString(old) && checkRev.MatchString(now) && repo.IsAncestor(old, now)
+}
+
+var checkRev = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
 
 // statusNext is the short Next line for a branch whose last close ended FIX
 // on its last attempt, while HEAD is still the commit it reviewed.
@@ -427,7 +493,7 @@ func (run *Run) afterReview(out *closeOut, stdout []byte, stderr string, err err
 			run.Stderr = err.Error()
 		}
 		return errors.New("Could not read the result of the checks after the review. Close again.")
-	case late.Refused != "" || late.Head != out.Head || late.Base != out.Base:
+	case late.Refused != "" || late.Head != out.Head || !covers(run.WorkDir, out.Base, late.Base):
 		return errors.New("The checkout changed after the review passed. Verify your changes and close again.")
 	}
 	ran := []string{}

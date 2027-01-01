@@ -118,12 +118,13 @@ func (s *server) asked(run *Run, review askedReview) {
 	}
 }
 
-// waitsFor is the review a cut close already asked for on this same change.
-func (r *Run) waitsFor(provider, base, head string, blockP3 bool) *askedReview {
+// waitsFor is the review a cut close already asked for on this same commit. Whether
+// it covers the change as it is now is for the caller (covers).
+func (r *Run) waitsFor(provider, head string, blockP3 bool) *askedReview {
 	if r.resume == nil || r.resume.Review == nil {
 		return nil
 	}
-	if a := r.resume.Review; a.Provider == provider && a.Base == base && a.Head == head && a.BlockP3 == blockP3 && checkID.MatchString(a.ID) {
+	if a := r.resume.Review; a.Provider == provider && a.Head == head && a.BlockP3 == blockP3 && checkID.MatchString(a.ID) {
 		return a
 	}
 	return nil
